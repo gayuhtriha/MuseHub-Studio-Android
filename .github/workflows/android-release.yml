@@ -48,10 +48,13 @@ jobs:
           gradle-version: '8.10.2'
 
       - name: Decode Release Keystore
-        if: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
-          mkdir -p keystore
-          echo "${{ secrets.ANDROID_KEYSTORE_B64 }}" | base64 -d > keystore/musehub-release-v2.p12
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            mkdir -p keystore
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > keystore/musehub-release-v2.p12
+          fi
 
       - name: Build & Sign Release APK
         env:
