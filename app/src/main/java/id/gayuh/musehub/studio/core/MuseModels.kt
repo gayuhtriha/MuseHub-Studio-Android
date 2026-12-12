@@ -2,6 +2,7 @@ package id.gayuh.musehub.studio.core
 
 enum class MainDestination {
     STUDIO,
+    ALUR,
     OTAK_SKILL,
     TIM_CLOUD
 }

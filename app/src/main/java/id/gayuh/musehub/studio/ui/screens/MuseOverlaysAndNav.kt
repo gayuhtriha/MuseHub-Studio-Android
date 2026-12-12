@@ -1,6 +1,7 @@
 package id.gayuh.musehub.studio.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,7 +9,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -26,7 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import id.gayuh.musehub.studio.core.MainDestination
 import id.gayuh.musehub.studio.ui.icons.MuseIcons
@@ -47,6 +50,7 @@ fun TopStudioFloatingHeader(
     val palette = LocalMusePalette.current
     val title = when (destination) {
         MainDestination.STUDIO -> "MuseHub Studio"
+        MainDestination.ALUR -> "Alur Delegasi"
         MainDestination.OTAK_SKILL -> "Otak & Skill"
         MainDestination.TIM_CLOUD -> "Tim & Cloud"
     }
@@ -113,25 +117,31 @@ fun TopStudioFloatingHeader(
 @Composable
 fun FloatingBottomNavBar(
     destination: MainDestination,
-    bottomInset: Dp,
     onSelectDestination: (MainDestination) -> Unit
 ) {
     val palette = LocalMusePalette.current
     val items: List<Triple<MainDestination, String, ImageVector>> = listOf(
         Triple(MainDestination.STUDIO, "Studio", MuseIcons.Sparkles),
+        Triple(MainDestination.ALUR, "Alur", MuseIcons.BridgeArrows),
         Triple(MainDestination.OTAK_SKILL, "Otak & Skill", MuseIcons.BrainGraph),
         Triple(MainDestination.TIM_CLOUD, "Tim & Cloud", MuseIcons.Users)
     )
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, bottom = bottomInset + 8.dp, top = 4.dp)
+            .background(palette.surface)
+            .navigationBarsPadding()
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.75.dp)
+                .background(palette.hairline)
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .floatingOpticalGlass(palette, RoundedCornerShape(24.dp))
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
@@ -140,15 +150,31 @@ fun FloatingBottomNavBar(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (active) palette.accentSoft else palette.glassSurface.copy(alpha = 0f))
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (active) palette.accentSoft else palette.surface)
+                        .border(
+                            width = if (active) 0.75.dp else 0.dp,
+                            color = if (active) palette.accent.copy(alpha = 0.35f) else palette.surface,
+                            shape = RoundedCornerShape(14.dp)
+                        )
                         .clickable { onSelectDestination(dest) }
-                        .padding(vertical = 6.dp),
+                        .padding(vertical = 6.dp, horizontal = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Icon(icon, contentDescription = lbl, tint = if (active) palette.accent else palette.inkSecondary, modifier = Modifier.size(19.dp))
-                    Text(lbl, style = MuseType.Meta, color = if (active) palette.accent else palette.inkSecondary)
+                    Icon(
+                        icon,
+                        contentDescription = lbl,
+                        tint = if (active) palette.accent else palette.inkSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        lbl,
+                        style = MuseType.Meta,
+                        color = if (active) palette.accent else palette.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }

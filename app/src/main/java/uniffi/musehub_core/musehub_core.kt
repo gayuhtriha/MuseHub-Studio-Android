@@ -768,6 +768,14 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -801,9 +809,17 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_musehub_core_fn_method_sqliteworker_fetchpendingmutations(`ptr`: Pointer,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_musehub_core_fn_method_sqliteworker_getprojectdelegationgraph(`ptr`: Pointer,`projectId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_musehub_core_fn_method_sqliteworker_listprojects(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_musehub_core_fn_method_sqliteworker_loadselectorconfig(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBufferDomSelectorConfig.ByValue
+    fun uniffi_musehub_core_fn_method_sqliteworker_recorddelegationevent(`ptr`: Pointer,`projectId`: RustBuffer.ByValue,`projectTitle`: RustBuffer.ByValue,`fromSeat`: RustBuffer.ByValue,`toSeat`: RustBuffer.ByValue,`roleLabel`: RustBuffer.ByValue,`taskTag`: RustBuffer.ByValue,`briefPreview`: RustBuffer.ByValue,`status`: RustBuffer.ByValue,`durationMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_musehub_core_fn_method_sqliteworker_saveselectorconfig(`ptr`: Pointer,`config`: RustBufferDomSelectorConfig.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_musehub_core_fn_method_sqliteworker_upsertprojectsession(`ptr`: Pointer,`projectId`: RustBuffer.ByValue,`projectTitle`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_musehub_core_fn_clone_swarmengine(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): Pointer
@@ -961,9 +977,17 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_musehub_core_checksum_method_sqliteworker_fetchpendingmutations(
     ): Short
+    fun uniffi_musehub_core_checksum_method_sqliteworker_getprojectdelegationgraph(
+    ): Short
+    fun uniffi_musehub_core_checksum_method_sqliteworker_listprojects(
+    ): Short
     fun uniffi_musehub_core_checksum_method_sqliteworker_loadselectorconfig(
     ): Short
+    fun uniffi_musehub_core_checksum_method_sqliteworker_recorddelegationevent(
+    ): Short
     fun uniffi_musehub_core_checksum_method_sqliteworker_saveselectorconfig(
+    ): Short
+    fun uniffi_musehub_core_checksum_method_sqliteworker_upsertprojectsession(
     ): Short
     fun uniffi_musehub_core_checksum_method_swarmengine_current_epoch(
     ): Short
@@ -1025,10 +1049,22 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_musehub_core_checksum_method_sqliteworker_fetchpendingmutations() != 47610.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_musehub_core_checksum_method_sqliteworker_getprojectdelegationgraph() != 63780.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_musehub_core_checksum_method_sqliteworker_listprojects() != 48680.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_musehub_core_checksum_method_sqliteworker_loadselectorconfig() != 48453.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_musehub_core_checksum_method_sqliteworker_recorddelegationevent() != 32941.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_musehub_core_checksum_method_sqliteworker_saveselectorconfig() != 6326.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_musehub_core_checksum_method_sqliteworker_upsertprojectsession() != 10975.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_musehub_core_checksum_method_swarmengine_current_epoch() != 36919.toShort()) {
@@ -1432,9 +1468,17 @@ public interface SqliteWorkerInterface {
     
     fun `fetchPendingMutations`(`limit`: kotlin.UInt): List<SyncMutation>
     
+    fun `getProjectDelegationGraph`(`projectId`: kotlin.String): ProjectDelegationGraph
+    
+    fun `listProjects`(): List<ProjectSummary>
+    
     fun `loadSelectorConfig`(): DomSelectorConfig
     
+    fun `recordDelegationEvent`(`projectId`: kotlin.String, `projectTitle`: kotlin.String, `fromSeat`: kotlin.String, `toSeat`: kotlin.String, `roleLabel`: kotlin.String, `taskTag`: kotlin.String, `briefPreview`: kotlin.String, `status`: kotlin.String, `durationMs`: kotlin.ULong)
+    
     fun `saveSelectorConfig`(`config`: DomSelectorConfig)
+    
+    fun `upsertProjectSession`(`projectId`: kotlin.String, `projectTitle`: kotlin.String)
     
     companion object
 }
@@ -1570,6 +1614,32 @@ open class SqliteWorker: Disposable, AutoCloseable, SqliteWorkerInterface {
     
 
     
+    @Throws(DbException::class)override fun `getProjectDelegationGraph`(`projectId`: kotlin.String): ProjectDelegationGraph {
+            return FfiConverterTypeProjectDelegationGraph.lift(
+    callWithPointer {
+    uniffiRustCallWithError(DbException) { _status ->
+    UniffiLib.INSTANCE.uniffi_musehub_core_fn_method_sqliteworker_getprojectdelegationgraph(
+        it, FfiConverterString.lower(`projectId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(DbException::class)override fun `listProjects`(): List<ProjectSummary> {
+            return FfiConverterSequenceTypeProjectSummary.lift(
+    callWithPointer {
+    uniffiRustCallWithError(DbException) { _status ->
+    UniffiLib.INSTANCE.uniffi_musehub_core_fn_method_sqliteworker_listprojects(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(DbException::class)override fun `loadSelectorConfig`(): DomSelectorConfig {
             return FfiConverterTypeDomSelectorConfig.lift(
     callWithPointer {
@@ -1583,12 +1653,36 @@ open class SqliteWorker: Disposable, AutoCloseable, SqliteWorkerInterface {
     
 
     
+    @Throws(DbException::class)override fun `recordDelegationEvent`(`projectId`: kotlin.String, `projectTitle`: kotlin.String, `fromSeat`: kotlin.String, `toSeat`: kotlin.String, `roleLabel`: kotlin.String, `taskTag`: kotlin.String, `briefPreview`: kotlin.String, `status`: kotlin.String, `durationMs`: kotlin.ULong)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(DbException) { _status ->
+    UniffiLib.INSTANCE.uniffi_musehub_core_fn_method_sqliteworker_recorddelegationevent(
+        it, FfiConverterString.lower(`projectId`),FfiConverterString.lower(`projectTitle`),FfiConverterString.lower(`fromSeat`),FfiConverterString.lower(`toSeat`),FfiConverterString.lower(`roleLabel`),FfiConverterString.lower(`taskTag`),FfiConverterString.lower(`briefPreview`),FfiConverterString.lower(`status`),FfiConverterULong.lower(`durationMs`),_status)
+}
+    }
+    
+    
+
+    
     @Throws(DbException::class)override fun `saveSelectorConfig`(`config`: DomSelectorConfig)
         = 
     callWithPointer {
     uniffiRustCallWithError(DbException) { _status ->
     UniffiLib.INSTANCE.uniffi_musehub_core_fn_method_sqliteworker_saveselectorconfig(
         it, FfiConverterTypeDomSelectorConfig.lower(`config`),_status)
+}
+    }
+    
+    
+
+    
+    @Throws(DbException::class)override fun `upsertProjectSession`(`projectId`: kotlin.String, `projectTitle`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(DbException) { _status ->
+    UniffiLib.INSTANCE.uniffi_musehub_core_fn_method_sqliteworker_upsertprojectsession(
+        it, FfiConverterString.lower(`projectId`),FfiConverterString.lower(`projectTitle`),_status)
 }
     }
     
@@ -1996,6 +2090,234 @@ public object FfiConverterTypeSwarmEngine: FfiConverter<SwarmEngine, Pointer> {
 
 
 
+data class DelegationEdge (
+    var `fromSeat`: kotlin.String, 
+    var `toSeat`: kotlin.String, 
+    var `handoffCount`: kotlin.UInt, 
+    var `successCount`: kotlin.UInt, 
+    var `failedCount`: kotlin.UInt, 
+    var `avgDurationMs`: kotlin.ULong
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeDelegationEdge: FfiConverterRustBuffer<DelegationEdge> {
+    override fun read(buf: ByteBuffer): DelegationEdge {
+        return DelegationEdge(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: DelegationEdge) = (
+            FfiConverterString.allocationSize(value.`fromSeat`) +
+            FfiConverterString.allocationSize(value.`toSeat`) +
+            FfiConverterUInt.allocationSize(value.`handoffCount`) +
+            FfiConverterUInt.allocationSize(value.`successCount`) +
+            FfiConverterUInt.allocationSize(value.`failedCount`) +
+            FfiConverterULong.allocationSize(value.`avgDurationMs`)
+    )
+
+    override fun write(value: DelegationEdge, buf: ByteBuffer) {
+            FfiConverterString.write(value.`fromSeat`, buf)
+            FfiConverterString.write(value.`toSeat`, buf)
+            FfiConverterUInt.write(value.`handoffCount`, buf)
+            FfiConverterUInt.write(value.`successCount`, buf)
+            FfiConverterUInt.write(value.`failedCount`, buf)
+            FfiConverterULong.write(value.`avgDurationMs`, buf)
+    }
+}
+
+
+
+data class DelegationNode (
+    var `seatId`: kotlin.String, 
+    var `roleLabel`: kotlin.String, 
+    var `taskCount`: kotlin.UInt, 
+    var `activeStatus`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeDelegationNode: FfiConverterRustBuffer<DelegationNode> {
+    override fun read(buf: ByteBuffer): DelegationNode {
+        return DelegationNode(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: DelegationNode) = (
+            FfiConverterString.allocationSize(value.`seatId`) +
+            FfiConverterString.allocationSize(value.`roleLabel`) +
+            FfiConverterUInt.allocationSize(value.`taskCount`) +
+            FfiConverterString.allocationSize(value.`activeStatus`)
+    )
+
+    override fun write(value: DelegationNode, buf: ByteBuffer) {
+            FfiConverterString.write(value.`seatId`, buf)
+            FfiConverterString.write(value.`roleLabel`, buf)
+            FfiConverterUInt.write(value.`taskCount`, buf)
+            FfiConverterString.write(value.`activeStatus`, buf)
+    }
+}
+
+
+
+data class DelegationStep (
+    var `stepIndex`: kotlin.UInt, 
+    var `fromSeat`: kotlin.String, 
+    var `toSeat`: kotlin.String, 
+    var `taskTag`: kotlin.String, 
+    var `briefPreview`: kotlin.String, 
+    var `status`: kotlin.String, 
+    var `durationMs`: kotlin.ULong, 
+    var `timestampSec`: kotlin.ULong
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeDelegationStep: FfiConverterRustBuffer<DelegationStep> {
+    override fun read(buf: ByteBuffer): DelegationStep {
+        return DelegationStep(
+            FfiConverterUInt.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: DelegationStep) = (
+            FfiConverterUInt.allocationSize(value.`stepIndex`) +
+            FfiConverterString.allocationSize(value.`fromSeat`) +
+            FfiConverterString.allocationSize(value.`toSeat`) +
+            FfiConverterString.allocationSize(value.`taskTag`) +
+            FfiConverterString.allocationSize(value.`briefPreview`) +
+            FfiConverterString.allocationSize(value.`status`) +
+            FfiConverterULong.allocationSize(value.`durationMs`) +
+            FfiConverterULong.allocationSize(value.`timestampSec`)
+    )
+
+    override fun write(value: DelegationStep, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`stepIndex`, buf)
+            FfiConverterString.write(value.`fromSeat`, buf)
+            FfiConverterString.write(value.`toSeat`, buf)
+            FfiConverterString.write(value.`taskTag`, buf)
+            FfiConverterString.write(value.`briefPreview`, buf)
+            FfiConverterString.write(value.`status`, buf)
+            FfiConverterULong.write(value.`durationMs`, buf)
+            FfiConverterULong.write(value.`timestampSec`, buf)
+    }
+}
+
+
+
+data class ProjectDelegationGraph (
+    var `projectId`: kotlin.String, 
+    var `projectTitle`: kotlin.String, 
+    var `nodes`: List<DelegationNode>, 
+    var `edges`: List<DelegationEdge>, 
+    var `steps`: List<DelegationStep>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeProjectDelegationGraph: FfiConverterRustBuffer<ProjectDelegationGraph> {
+    override fun read(buf: ByteBuffer): ProjectDelegationGraph {
+        return ProjectDelegationGraph(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterSequenceTypeDelegationNode.read(buf),
+            FfiConverterSequenceTypeDelegationEdge.read(buf),
+            FfiConverterSequenceTypeDelegationStep.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ProjectDelegationGraph) = (
+            FfiConverterString.allocationSize(value.`projectId`) +
+            FfiConverterString.allocationSize(value.`projectTitle`) +
+            FfiConverterSequenceTypeDelegationNode.allocationSize(value.`nodes`) +
+            FfiConverterSequenceTypeDelegationEdge.allocationSize(value.`edges`) +
+            FfiConverterSequenceTypeDelegationStep.allocationSize(value.`steps`)
+    )
+
+    override fun write(value: ProjectDelegationGraph, buf: ByteBuffer) {
+            FfiConverterString.write(value.`projectId`, buf)
+            FfiConverterString.write(value.`projectTitle`, buf)
+            FfiConverterSequenceTypeDelegationNode.write(value.`nodes`, buf)
+            FfiConverterSequenceTypeDelegationEdge.write(value.`edges`, buf)
+            FfiConverterSequenceTypeDelegationStep.write(value.`steps`, buf)
+    }
+}
+
+
+
+data class ProjectSummary (
+    var `projectId`: kotlin.String, 
+    var `projectTitle`: kotlin.String, 
+    var `totalDelegations`: kotlin.UInt, 
+    var `lastUpdatedSec`: kotlin.ULong
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeProjectSummary: FfiConverterRustBuffer<ProjectSummary> {
+    override fun read(buf: ByteBuffer): ProjectSummary {
+        return ProjectSummary(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ProjectSummary) = (
+            FfiConverterString.allocationSize(value.`projectId`) +
+            FfiConverterString.allocationSize(value.`projectTitle`) +
+            FfiConverterUInt.allocationSize(value.`totalDelegations`) +
+            FfiConverterULong.allocationSize(value.`lastUpdatedSec`)
+    )
+
+    override fun write(value: ProjectSummary, buf: ByteBuffer) {
+            FfiConverterString.write(value.`projectId`, buf)
+            FfiConverterString.write(value.`projectTitle`, buf)
+            FfiConverterUInt.write(value.`totalDelegations`, buf)
+            FfiConverterULong.write(value.`lastUpdatedSec`, buf)
+    }
+}
+
+
+
 data class QueuedDispatch (
     var `taskId`: kotlin.String, 
     var `epoch`: kotlin.ULong, 
@@ -2361,6 +2683,118 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterString.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeDelegationEdge: FfiConverterRustBuffer<List<DelegationEdge>> {
+    override fun read(buf: ByteBuffer): List<DelegationEdge> {
+        val len = buf.getInt()
+        return List<DelegationEdge>(len) {
+            FfiConverterTypeDelegationEdge.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<DelegationEdge>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeDelegationEdge.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<DelegationEdge>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeDelegationEdge.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeDelegationNode: FfiConverterRustBuffer<List<DelegationNode>> {
+    override fun read(buf: ByteBuffer): List<DelegationNode> {
+        val len = buf.getInt()
+        return List<DelegationNode>(len) {
+            FfiConverterTypeDelegationNode.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<DelegationNode>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeDelegationNode.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<DelegationNode>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeDelegationNode.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeDelegationStep: FfiConverterRustBuffer<List<DelegationStep>> {
+    override fun read(buf: ByteBuffer): List<DelegationStep> {
+        val len = buf.getInt()
+        return List<DelegationStep>(len) {
+            FfiConverterTypeDelegationStep.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<DelegationStep>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeDelegationStep.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<DelegationStep>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeDelegationStep.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeProjectSummary: FfiConverterRustBuffer<List<ProjectSummary>> {
+    override fun read(buf: ByteBuffer): List<ProjectSummary> {
+        val len = buf.getInt()
+        return List<ProjectSummary>(len) {
+            FfiConverterTypeProjectSummary.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<ProjectSummary>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeProjectSummary.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<ProjectSummary>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeProjectSummary.write(it, buf)
         }
     }
 }

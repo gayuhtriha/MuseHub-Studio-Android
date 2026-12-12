@@ -1,36 +1,64 @@
 package id.gayuh.musehub.studio.core
 
 import android.content.Context
+import android.os.PowerManager
 import id.gayuh.musehub.studio.webview.MuseWebProfilePool
 import id.gayuh.musehub.studio.webview.SelectorConfigDto
 import id.gayuh.musehub.studio.webview.WebViewPoolManager
+import kotlinx.coroutines.Job
+import uniffi.musehub_core.ProjectDelegationGraph
+import uniffi.musehub_core.ProjectSummary
 import uniffi.musehub_core.SqliteWorker
 import uniffi.musehub_core.SwarmAction
 import uniffi.musehub_core.SwarmEngine
 import uniffi.musehub_shared.ContainerId
-import uniffi.musehub_shared.SyncMutation
 import uniffi.musehub_shared.DomSelectorConfig as RustDomSelectorConfig
+import uniffi.musehub_shared.SyncMutation
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.lang.ref.WeakReference
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.GZIPOutputStream
+
+data class SeatHealthInfo(
+    val seatId: String,
+    val healthy: Boolean = true,
+    val reason: String = "",
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
 
 /**
  * Single Source of Truth bridge untuk Rust Core (SwarmEngine + SqliteWorker) <-> Thin Kotlin Shell.
  */
 class MuseRustRuntime private constructor(appContext: Context) {
 
+    private val ctx = appContext.applicationContext
     val swarmEngine: SwarmEngine = SwarmEngine()
     val sqliteWorker: SqliteWorker = SqliteWorker.open(
-        File(appContext.filesDir, "musehub_rust_core.db").absolutePath
+        File(ctx.filesDir, "musehub_rust_core.db").absolutePath
     )
 
     private val clientSeq = AtomicLong(System.currentTimeMillis())
+    private val activeTaskCounter = AtomicInteger(0)
+    private val trackedJobs = ConcurrentHashMap<String, Job>()
+    private val seatHealthMap = ConcurrentHashMap<String, SeatHealthInfo>()
+
+    @Volatile
+    var isEmergencyStopped: Boolean = false
+        private set
+
+    @Volatile
+    var isLowMemory: Boolean = false
+        private set
+
+    private var wakeLock: PowerManager.WakeLock? = null
     private var webPoolRef: WeakReference<MuseWebProfilePool>? = null
     private var poolManagerRef: WeakReference<WebViewPoolManager>? = null
+    private var onSeatUnhealthyListener: ((String, String) -> Unit)? = null
 
     init {
         runCatching {
@@ -46,6 +74,67 @@ class MuseRustRuntime private constructor(appContext: Context) {
         }
     }
 
+    fun setSeatUnhealthyListener(listener: (String, String) -> Unit) {
+        onSeatUnhealthyListener = listener
+    }
+
+    fun registerJob(key: String, job: Job) {
+        isEmergencyStopped = false
+        trackedJobs[key] = job
+    }
+
+    fun unregisterJob(key: String) {
+        trackedJobs.remove(key)
+    }
+
+    fun clearEmergencyStop() {
+        isEmergencyStopped = false
+    }
+
+    @Synchronized
+    fun acquireSmartWakeLock() {
+        val count = activeTaskCounter.incrementAndGet()
+        if (count == 1) {
+            runCatching {
+                val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+                if (wakeLock == null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MuseHub::SwarmLock").apply {
+                        setReferenceCounted(false)
+                    }
+                }
+                if (wakeLock?.isHeld == false) {
+                    wakeLock?.acquire(15 * 60 * 1000L) // Timeout pengaman 15 menit
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    fun releaseSmartWakeLock(force: Boolean = false) {
+        val remaining = if (force) {
+            activeTaskCounter.set(0)
+            0
+        } else {
+            activeTaskCounter.decrementAndGet().coerceAtLeast(0)
+        }
+        if (remaining == 0) {
+            runCatching {
+                if (wakeLock?.isHeld == true) wakeLock?.release()
+            }
+        }
+    }
+
+    fun reportSeatUnhealthy(seatId: String, reason: String) {
+        seatHealthMap[seatId] = SeatHealthInfo(seatId, healthy = false, reason = reason)
+        onSeatUnhealthyListener?.invoke(seatId, reason)
+    }
+
+    fun markSeatHealthy(seatId: String) {
+        seatHealthMap[seatId] = SeatHealthInfo(seatId, healthy = true, reason = "")
+    }
+
+    fun getUnhealthySeats(): List<SeatHealthInfo> = seatHealthMap.values.filter { !it.healthy }
+
     fun currentSelectorConfig(): RustDomSelectorConfig = swarmEngine.getSelectorConfig()
 
     fun currentSelectorDto(): SelectorConfigDto = toSelectorDto(currentSelectorConfig())
@@ -57,10 +146,43 @@ class MuseRustRuntime private constructor(appContext: Context) {
     }
 
     fun onTrimMemory(level: Int, isLow: Boolean) {
+        isLowMemory = isLow
         swarmEngine.onMemoryPressure(isLow)
         webPoolRef?.get()?.onTrimMemory(level)
         poolManagerRef?.get()?.onTrimMemory(level) { _ -> }
     }
+
+    fun recordDelegation(
+        projectId: String,
+        projectTitle: String,
+        fromSeat: String,
+        toSeat: String,
+        roleLabel: String,
+        taskTag: String,
+        briefPreview: String,
+        status: String,
+        durationMs: Long
+    ) {
+        runCatching {
+            sqliteWorker.recordDelegationEvent(
+                projectId = projectId,
+                projectTitle = projectTitle,
+                fromSeat = fromSeat,
+                toSeat = toSeat,
+                roleLabel = roleLabel,
+                taskTag = taskTag,
+                briefPreview = briefPreview,
+                status = status,
+                durationMs = durationMs.coerceAtLeast(0L).toULong()
+            )
+        }
+    }
+
+    fun listProjects(): List<ProjectSummary> =
+        runCatching { sqliteWorker.listProjects() }.getOrDefault(emptyList())
+
+    fun getProjectDelegationGraph(projectId: String): ProjectDelegationGraph? =
+        runCatching { sqliteWorker.getProjectDelegationGraph(projectId) }.getOrNull()
 
     fun enqueueWorkspaceMutation(entityKey: String, payloadJson: String) {
         runCatching {
@@ -86,10 +208,15 @@ class MuseRustRuntime private constructor(appContext: Context) {
     }
 
     fun emergencyStopAll(): List<SwarmAction> {
+        isEmergencyStopped = true
+        trackedJobs.values.forEach { runCatching { it.cancel() } }
+        trackedJobs.clear()
+
         val actions = swarmEngine.emergencyStop()
         val selectors = currentSelectorDto()
         val wp = webPoolRef?.get()
         val pm = poolManagerRef?.get()
+
         actions.forEach { action ->
             if (action is SwarmAction.PressStopButton) {
                 val code = toCode(action.target)
@@ -97,6 +224,12 @@ class MuseRustRuntime private constructor(appContext: Context) {
                 pm?.pressStopButton(code, selectors)
             }
         }
+        pm?.abortAllGenerations(selectors)
+        wp?.abortAllGenerations()
+        listOf("CTR-01", "CTR-02", "CTR-03", "CTR-04", "CTR-05").forEach { code ->
+            wp?.pressStopButton(code)
+        }
+        releaseSmartWakeLock(force = true)
         return actions
     }
 

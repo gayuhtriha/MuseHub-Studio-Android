@@ -1,5 +1,13 @@
 package id.gayuh.musehub.studio.ui.screens
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.compose.ui.platform.LocalContext
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -227,6 +235,57 @@ fun TimAndCloudScreen(
                     ) {
                         Text("Kirim (<650 KB)", style = MuseType.Label, color = palette.accent)
                     }
+                }
+            }
+        }
+
+        // 3b. Penjaga Kesehatan Baterai & WakeLock
+        item {
+            val ctx = LocalContext.current
+            val pm = remember(ctx) { ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager }
+            val isIgnoringBattery = remember(ctx) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    pm?.isIgnoringBatteryOptimizations(ctx.packageName) == true
+                } else true
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth().calmCardSurface(palette, RoundedCornerShape(20.dp)).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Optimasi Baterai Android", style = MuseType.Title, color = palette.inkPrimary)
+                    Text(
+                        text = if (isIgnoringBattery) "Bebas Pembatasan" else "Terbatas",
+                        style = MuseType.Meta,
+                        color = if (isIgnoringBattery) palette.statusGreen else palette.statusAmber
+                    )
+                }
+                Text(
+                    text = if (isIgnoringBattery) "Swarm dapat berjalan stabil di background saat layar terkunci."
+                    else "Aktifkan pengecualian baterai agar WebView tidak ditidurkan Android saat tugas panjang.",
+                    style = MuseType.Meta,
+                    color = palette.inkSecondary
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isIgnoringBattery) palette.well else palette.accentSoft)
+                        .clickable {
+                            runCatching {
+                                val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !isIgnoringBattery) {
+                                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}"))
+                                } else {
+                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                }
+                                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                ctx.startActivity(intent)
+                            }
+                        }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Buka Pengaturan Baterai", style = MuseType.Label, color = palette.accent)
                 }
             }
         }

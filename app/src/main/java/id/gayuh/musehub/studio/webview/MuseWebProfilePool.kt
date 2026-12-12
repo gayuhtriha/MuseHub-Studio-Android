@@ -8,7 +8,10 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
@@ -22,7 +25,9 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import id.gayuh.musehub.studio.core.DomSelectorConfig
+import id.gayuh.musehub.studio.core.MuseAccount
 import id.gayuh.musehub.studio.core.MuseCortexEngine
+import id.gayuh.musehub.studio.core.MuseRustRuntime
 import id.gayuh.musehub.studio.core.TurnLeaseToken
 import id.gayuh.musehub.studio.core.WebTabRuntimeState
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +36,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONTokener
+import uniffi.musehub_core.htmlFragmentToMarkdown
 import kotlin.coroutines.resume
 
 class MuseWebProfilePool(
@@ -38,11 +44,15 @@ class MuseWebProfilePool(
     private val onRequestFileChooser: (ValueCallback<Array<Uri>>) -> Boolean,
     private val onExternalIntentUrl: (String) -> Unit
 ) {
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val pool = LinkedHashMap<String, WebView>(8, 0.75f, true)
     private val states = HashMap<String, WebTabRuntimeState>()
     private val activeWorkerIds = HashSet<String>()
+    private val initialLoadedCallbacks = HashMap<String, (() -> Unit)>()
     private var maxLiveWebViews: Int = 6
     private var domSelectors: DomSelectorConfig = DomSelectorConfig()
+    @Volatile
+    private var preWarmStarted: Boolean = false
     val turnScheduler = ContainerTurnScheduler()
 
     fun updateAccountCapacity(totalAccounts: Int) {
@@ -68,14 +78,67 @@ class MuseWebProfilePool(
         return states[containerId] ?: WebTabRuntimeState(containerId = containerId, currentUrl = fallbackUrl)
     }
 
+    /**
+     * Pasang seluruh WebView ke persistent host saat Intip Layar tertutup agar tetap ter-attach ke Window,
+     * tidak masuk mode idle/throttle, dan tetap mempertahankan ukuran MATCH_PARENT.
+     */
     fun attachActiveWorkersToHiddenHost(hiddenHost: ViewGroup, visibleContainerId: String?) {
         pool.forEach { (cid, wv) ->
-            if (cid != visibleContainerId && wv.parent !== hiddenHost) {
-                (wv.parent as? ViewGroup)?.removeView(wv)
-                hiddenHost.addView(
-                    wv,
-                    ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                )
+            if (cid != visibleContainerId) {
+                if (wv.parent !== hiddenHost) {
+                    (wv.parent as? ViewGroup)?.removeView(wv)
+                    hiddenHost.addView(
+                        wv,
+                        ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                    )
+                }
+                wv.visibility = View.VISIBLE
+                wv.requestLayout()
+            }
+        }
+        hiddenHost.requestLayout()
+    }
+
+    fun resizeAllToMatchParent() {
+        mainHandler.post {
+            pool.values.forEach { wv ->
+                val lp = wv.layoutParams
+                if (lp == null || lp.width != ViewGroup.LayoutParams.MATCH_PARENT || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+                    wv.layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                }
+                wv.requestLayout()
+            }
+        }
+    }
+
+    /**
+     * Staggered Pre-Warming CTR-01..CTR-05 saat cold start (jeda 1.7 detik per kontainer).
+     * Menunda pre-warming kontainer menganggur jika RAM perangkat rendah.
+     */
+    fun startStaggeredPreWarming(context: Context, accounts: List<MuseAccount>) {
+        if (preWarmStarted || accounts.isEmpty()) return
+        preWarmStarted = true
+        val ordered = accounts.sortedBy { it.containerId }
+        val primary = ordered.first()
+        mainHandler.post {
+            val triggerRemaining = {
+                ordered.drop(1).forEachIndexed { idx, acc ->
+                    mainHandler.postDelayed({
+                        val lowMem = MuseRustRuntime.activeInstance()?.isLowMemory == true
+                        if (!lowMem && !pool.containsKey(acc.containerId)) {
+                            obtainWebView(context, acc.containerId, acc.portalUrl, detachFromParent = false)
+                        }
+                    }, (idx + 1) * 1700L)
+                }
+            }
+            if (pool.containsKey(primary.containerId) && states[primary.containerId]?.isLoading == false) {
+                triggerRemaining()
+            } else {
+                initialLoadedCallbacks[primary.containerId] = triggerRemaining
+                obtainWebView(context, primary.containerId, primary.portalUrl, detachFromParent = false)
             }
         }
     }
@@ -90,12 +153,16 @@ class MuseWebProfilePool(
         val existing = pool[containerId]
         if (existing != null) {
             if (detachFromParent) (existing.parent as? ViewGroup)?.removeView(existing)
+            existing.onResume()
+            existing.resumeTimers()
             return existing
         }
         evictOldestIfNeeded(protectedId = containerId)
 
         val webView = WebView(context).apply {
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            isLongClickable = true
+            setOnLongClickListener(null)
         }
         val profileName = MuseCortexEngine.toWebViewProfileName(containerId)
         var activeCookieManager: CookieManager = CookieManager.getInstance()
@@ -145,6 +212,11 @@ class MuseWebProfilePool(
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                view.evaluateJavascript(MuseDomScripts.VISIBILITY_SHIM_JS, null)
+                val lowerUrl = url.orEmpty().lowercase()
+                if (lowerUrl.contains("accounts.google.") || lowerUrl.contains("/login") || lowerUrl.contains("auth.meta.com")) {
+                    MuseRustRuntime.activeInstance()?.reportSeatUnhealthy(containerId, "Redirect ke halaman login/auth")
+                }
                 updateState(containerId) {
                     it.copy(
                         currentUrl = url ?: it.currentUrl,
@@ -158,7 +230,12 @@ class MuseWebProfilePool(
 
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
+                view.evaluateJavascript(MuseDomScripts.VISIBILITY_SHIM_JS, null)
                 runCatching { activeCookieManager.flush() }
+                val lowerUrl = url.orEmpty().lowercase()
+                if (!lowerUrl.contains("accounts.google.") && !lowerUrl.contains("/login") && !lowerUrl.contains("auth.meta.com")) {
+                    MuseRustRuntime.activeInstance()?.markSeatHealthy(containerId)
+                }
                 updateState(containerId) {
                     it.copy(
                         currentUrl = url ?: view.url ?: it.currentUrl,
@@ -169,6 +246,7 @@ class MuseWebProfilePool(
                         canGoForward = view.canGoForward()
                     )
                 }
+                initialLoadedCallbacks.remove(containerId)?.invoke()
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
@@ -270,6 +348,9 @@ class MuseWebProfilePool(
             try {
                 val targetUrl = lease.expectedThreadUrl.ifBlank { portalUrl }
                 val wv = obtainWebView(context, lease.containerId, targetUrl, detachFromParent = false)
+                wv.onResume()
+                wv.resumeTimers()
+                wv.evaluateJavascript(MuseDomScripts.VISIBILITY_SHIM_JS, null)
 
                 if (lease.expectedThreadUrl.isNotBlank() && wv.url != lease.expectedThreadUrl) {
                     wv.loadUrl(lease.expectedThreadUrl)
@@ -324,13 +405,23 @@ class MuseWebProfilePool(
                     evalJsSuspend(wv, MuseDomScripts.buildClickSendFallbackJs(domSelectors))
                 }
 
+                // Guard Pengiriman: cek ~2 detik setelah kirim apakah masih tertahan di input
+                delay(2000)
+                evalJsSuspend(wv, MuseDomScripts.buildSendGuardJs(domSelectors))
+
                 var lastCandidate = ""
                 var stableStartMs = 0L
+                var lastGrowthMs = System.currentTimeMillis()
                 val promptPrefix = prompt.take(40).trim()
                 val deadlineMs = System.currentTimeMillis() + 170_000L
 
                 while (System.currentTimeMillis() < deadlineMs) {
+                    if (MuseRustRuntime.activeInstance()?.isEmergencyStopped == true) {
+                        evalJsSuspend(wv, MuseDomScripts.buildAbortStopJs(domSelectors))
+                        return@withContext ScheduledTurnResult(false, "Dihentikan lewat Emergency Stop.")
+                    }
                     delay(850)
+                    wv.evaluateJavascript(MuseDomScripts.VISIBILITY_SHIM_JS, null)
                     val probe = parseScraperJson(evalJsSuspend(wv, MuseDomScripts.buildDualZoneScraperJs(domSelectors)))
                     if (probe.sentinelLabel.isNotBlank()) {
                         updateState(lease.containerId) { it.copy(sentinelDetected = true, sentinelLabel = probe.sentinelLabel) }
@@ -340,6 +431,7 @@ class MuseWebProfilePool(
                     }
 
                     if (probe.quotaExhausted) {
+                        MuseRustRuntime.activeInstance()?.reportSeatUnhealthy(lease.containerId, "Rate-limit / kuota muse.ai")
                         return@withContext ScheduledTurnResult(
                             ok = false,
                             text = "Kuota/cooldown terdeteksi pada ${lease.containerId}.",
@@ -353,6 +445,10 @@ class MuseWebProfilePool(
                         (promptPrefix.isEmpty() || !candidate.startsWith(promptPrefix))
 
                     if (isNewReply) {
+                        if (candidate.length > lastCandidate.length) {
+                            lastGrowthMs = System.currentTimeMillis()
+                            MuseRustRuntime.activeInstance()?.markSeatHealthy(lease.containerId)
+                        }
                         if (candidate == lastCandidate && !probe.isBusy) {
                             if (stableStartMs == 0L) stableStartMs = System.currentTimeMillis()
                             if (System.currentTimeMillis() - stableStartMs >= 2500L) {
@@ -370,6 +466,12 @@ class MuseWebProfilePool(
                             lastCandidate = candidate
                             stableStartMs = if (!probe.isBusy) System.currentTimeMillis() else 0L
                         }
+                    } else if (System.currentTimeMillis() - lastGrowthMs > 75_000L) {
+                        MuseRustRuntime.activeInstance()?.reportSeatUnhealthy(lease.containerId, "Timeout heartbeat DOM > 75 detik")
+                        return@withContext ScheduledTurnResult(
+                            ok = false,
+                            text = "Seat ${lease.containerId} tidak merespons > 75 detik (perlu perhatian atau reroute)."
+                        )
                     }
                     onStatusUpdate(
                         if (probe.isBusy) "${lease.containerId} sedang bekerja di VM..."
@@ -447,22 +549,17 @@ class MuseWebProfilePool(
 
     fun destroyAll() = pool.keys.toList().forEach { removeAndDestroyContainer(it) }
 
-
     fun pressStopButton(containerId: String) {
         val wv = pool[containerId] ?: return
-        val stopList = domSelectors.stopButton.split(",").map { it.trim() }.filter { it.isNotBlank() }
-            .ifEmpty { listOf("button[aria-label*='Stop']", "button[data-testid*='stop']") }
-        val stopArr = org.json.JSONArray(stopList).toString()
-        val js = """
-            (function(list) {
-              for (var i = 0; i < list.length; i++) {
-                var btn = document.querySelector(list[i]);
-                if (btn) { btn.click(); return 'STOPPED'; }
-              }
-              return 'NOT_FOUND';
-            })($stopArr);
-        """.trimIndent()
+        val js = MuseDomScripts.buildAbortStopJs(domSelectors)
         wv.post { wv.evaluateJavascript(js, null) }
+    }
+
+    fun abortAllGenerations() {
+        val js = MuseDomScripts.buildAbortStopJs(domSelectors)
+        mainHandler.post {
+            pool.values.forEach { wv -> wv.evaluateJavascript(js, null) }
+        }
     }
 
     fun injectBase64Prompt(containerId: String, payloadBase64: String, jitterMs: Long = 0L) {
@@ -472,7 +569,14 @@ class MuseWebProfilePool(
         }.getOrDefault("")
         if (text.isBlank()) return
         val js = MuseDomScripts.buildInjectScript(JSONObject.quote(text), true, domSelectors)
-        wv.postDelayed({ wv.evaluateJavascript(js, null) }, jitterMs.coerceIn(0L, 3000L))
+        wv.postDelayed({
+            wv.onResume()
+            wv.resumeTimers()
+            wv.evaluateJavascript(js, null)
+            wv.postDelayed({
+                wv.evaluateJavascript(MuseDomScripts.buildSendGuardJs(domSelectors), null)
+            }, 2000L)
+        }, jitterMs.coerceIn(0L, 3000L))
     }
 
     private suspend fun evalJsSuspend(wv: WebView, script: String): String =
@@ -514,6 +618,13 @@ class MuseWebProfilePool(
         if (rawJson.isBlank()) return DualZoneProbe()
         return runCatching {
             val o = JSONObject(rawJson)
+            val rawHtml = o.optString("rawHtml")
+            val fallbackText = o.optString("cleanText")
+            val markdown = if (rawHtml.isNotBlank()) {
+                runCatching { htmlFragmentToMarkdown(rawHtml) }.getOrDefault(fallbackText).ifBlank { fallbackText }
+            } else {
+                fallbackText
+            }
             val spaces = mutableListOf<String>()
             val arrS = o.optJSONArray("spaceUrls")
             if (arrS != null) for (i in 0 until arrS.length()) spaces.add(arrS.optString(i))
@@ -528,7 +639,7 @@ class MuseWebProfilePool(
                 }
             }
             DualZoneProbe(
-                cleanText = o.optString("cleanText"),
+                cleanText = markdown,
                 isBusy = o.optBoolean("isBusy", false),
                 spaceUrls = spaces.filter { it.isNotBlank() }.distinct(),
                 artifactBlocks = arts,

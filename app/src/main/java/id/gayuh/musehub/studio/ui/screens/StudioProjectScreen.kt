@@ -1,5 +1,7 @@
 package id.gayuh.musehub.studio.ui.screens
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,10 +15,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,8 +43,11 @@ import androidx.core.content.FileProvider
 import id.gayuh.musehub.studio.core.ArtifactKind
 import id.gayuh.musehub.studio.core.MuseAccount
 import id.gayuh.musehub.studio.core.ProjectArtifact
+import id.gayuh.musehub.studio.core.ProjectChatMessage
 import id.gayuh.musehub.studio.core.ProjectWorkspace
+import id.gayuh.musehub.studio.core.SeatHealthInfo
 import id.gayuh.musehub.studio.core.WebTabRuntimeState
+import id.gayuh.musehub.studio.data.MuseRepository
 import id.gayuh.musehub.studio.ui.icons.MuseIcons
 import id.gayuh.musehub.studio.ui.theme.LocalMusePalette
 import id.gayuh.musehub.studio.ui.theme.MuseType
@@ -51,14 +55,25 @@ import id.gayuh.musehub.studio.ui.theme.calmCardSurface
 import id.gayuh.musehub.studio.webview.MuseWebProfilePool
 import java.io.File
 
+private val QUICK_PROMPT_CHIPS = listOf(
+    "Riset + Audit" to "Lakukan riset mendalam, verifikasi sumber, lalu buat audit terstruktur dalam bentuk tabel & ringkasan eksekutif untuk: ",
+    "Review Kode" to "Audit arsitektur, potensi bug/race condition, dan usulkan perbaikan konkret untuk kode berikut:\n",
+    "Ringkas Dokumen" to "Ringkas poin utama, keputusan penting, dan action items secara ringkas dengan format Markdown dari materi berikut:\n"
+)
+
 @Composable
 fun StudioProjectScreen(
     projects: List<ProjectWorkspace>,
     activeProject: ProjectWorkspace?,
     accounts: List<MuseAccount>,
     tabStates: Map<String, WebTabRuntimeState>,
+    unhealthySeats: List<SeatHealthInfo>,
     isProjectRunning: (String) -> Boolean,
     pendingAttachmentLabels: List<String>,
+    repository: MuseRepository,
+    readerFontScale: Float,
+    onChangeReaderFontScale: (Float) -> Unit,
+    onExportMarkdown: (String, String) -> Unit,
     onSelectProject: (String) -> Unit,
     onCreateProject: (String) -> Unit,
     onSendBrief: (String, String) -> Unit,
@@ -72,12 +87,27 @@ fun StudioProjectScreen(
 ) {
     val palette = LocalMusePalette.current
     val context = LocalContext.current
+    val proj = activeProject ?: projects.firstOrNull()
+
     var showNewProjectDialog by remember { mutableStateOf(false) }
     var newProjectTitle by remember { mutableStateOf("") }
-    var briefInput by remember { mutableStateOf("") }
+    var briefInput by remember(proj?.id) {
+        mutableStateOf(if (proj != null) repository.loadBriefDraft(proj.id) else "")
+    }
     var showArtifactShelf by remember { mutableStateOf(false) }
+    var readerMessage by remember { mutableStateOf<ProjectChatMessage?>(null) }
 
-    val proj = activeProject ?: projects.firstOrNull()
+    val clipboardManager = remember(context) {
+        context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    }
+    var hasClipboardText by remember { mutableStateOf(false) }
+    LaunchedEffect(proj?.id, briefInput) {
+        hasClipboardText = runCatching {
+            clipboardManager?.hasPrimaryClip() == true &&
+                !clipboardManager.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().isNullOrBlank()
+        }.getOrDefault(false)
+    }
+
     val sentinelCount = tabStates.values.count { it.sentinelDetected }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -168,6 +198,42 @@ fun StudioProjectScreen(
 
         if (proj == null) return
 
+        // Banner Seat Bermasalah
+        if (unhealthySeats.isNotEmpty()) {
+            val firstBad = unhealthySeats.first()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.statusAmberSoft)
+                    .border(0.75.dp, palette.statusAmber, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${firstBad.seatId}: ${firstBad.reason}",
+                    style = MuseType.Meta,
+                    color = palette.inkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "Buka Seat Bermasalah",
+                    style = MuseType.Meta,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.statusAmber,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.surface)
+                        .clickable { onOpenIntipLayar(firstBad.seatId) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+
         // 2. Header Strip Tim Project
         Column(
             modifier = Modifier
@@ -226,6 +292,7 @@ fun StudioProjectScreen(
                         val isOrch = acc.containerId == proj.orchestratorContainerId || (proj.orchestratorContainerId.isBlank() && acc.isOrchestrator)
                         val effRole = proj.projectRoleOverrides[acc.containerId]?.takeIf { it.isNotBlank() } ?: acc.role
                         val inCooldown = acc.status == "cooldown" && acc.cooldownUntilMs > System.currentTimeMillis()
+                        val isUnhealthy = unhealthySeats.any { it.seatId == acc.containerId }
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
@@ -237,7 +304,13 @@ fun StudioProjectScreen(
                         ) {
                             Box(
                                 modifier = Modifier.size(7.dp).clip(CircleShape)
-                                    .background(if (inCooldown) palette.statusAmber else palette.statusGreen)
+                                    .background(
+                                        when {
+                                            isUnhealthy -> palette.statusRed
+                                            inCooldown -> palette.statusAmber
+                                            else -> palette.statusGreen
+                                        }
+                                    )
                             )
                             Text(
                                 text = (if (isOrch) "👑 " else "") + "${acc.containerId} · ${acc.name}",
@@ -256,7 +329,7 @@ fun StudioProjectScreen(
             }
         }
 
-        // 3. Rak Artefak Project (1 Project : Many Assets) OR 1-Door Orchestrator Chat
+        // 3. Rak Artefak OR Rich Chat Orchestrator
         if (showArtifactShelf) {
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -314,7 +387,7 @@ fun StudioProjectScreen(
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (proj.chatMessages.isEmpty()) {
                     item {
@@ -332,28 +405,17 @@ fun StudioProjectScreen(
                     }
                 } else {
                     items(proj.chatMessages, key = { it.id }) { msg ->
-                        val isUser = msg.senderRole == "user"
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth(0.90f)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(if (isUser) palette.accentSoft else palette.surface)
-                                    .border(0.75.dp, if (isUser) palette.accent else palette.hairline, RoundedCornerShape(18.dp))
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = "${msg.senderName}${if (msg.senderContainerId.isNotBlank()) " · ${msg.senderContainerId}" else ""} · ${msg.timestamp}",
-                                    style = MuseType.Meta,
-                                    color = if (isUser) palette.accent else palette.inkMuted
-                                )
-                                Text(text = msg.displayContent, style = MuseType.Body, color = palette.inkPrimary)
-                            }
-                        }
+                        RichChatMessageCard(
+                            senderName = msg.senderName,
+                            senderRole = msg.senderRole,
+                            containerId = msg.senderContainerId,
+                            timestamp = msg.timestamp,
+                            displayContent = msg.displayContent,
+                            rawContent = msg.rawContent,
+                            fontScale = readerFontScale,
+                            onOpenReaderMode = { readerMessage = msg },
+                            onShowBanner = onShowBanner
+                        )
                     }
                 }
             }
@@ -400,15 +462,41 @@ fun StudioProjectScreen(
             }
         }
 
-        // Chat Input Bar (Text + Voice + File + Send)
+        // Quick Template Chips
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 92.dp)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            QUICK_PROMPT_CHIPS.forEach { (label, template) ->
+                Text(
+                    text = label,
+                    style = MuseType.Meta,
+                    color = palette.inkSecondary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.well)
+                        .clickable {
+                            val next = if (briefInput.isBlank()) template else "$briefInput\n$template"
+                            briefInput = next
+                            repository.saveBriefDraft(proj.id, next)
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        // Chat Input Bar (Text + Tempel + Voice + File + Send) — tanpa bottom padding berlebih
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp)
                 .calmCardSurface(palette, RoundedCornerShape(22.dp))
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Icon(
                 MuseIcons.Plus,
@@ -418,7 +506,10 @@ fun StudioProjectScreen(
             )
             BasicTextField(
                 value = briefInput,
-                onValueChange = { briefInput = it },
+                onValueChange = {
+                    briefInput = it
+                    repository.saveBriefDraft(proj.id, it)
+                },
                 textStyle = MuseType.Body.copy(color = palette.inkPrimary),
                 cursorBrush = SolidColor(palette.accent),
                 maxLines = 4,
@@ -428,6 +519,27 @@ fun StudioProjectScreen(
                     inner()
                 }
             )
+            if (hasClipboardText) {
+                Text(
+                    text = "Tempel",
+                    style = MuseType.Meta,
+                    color = palette.inkPrimary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.well)
+                        .clickable {
+                            val clip = runCatching {
+                                clipboardManager?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                            }.getOrDefault("")
+                            if (clip.isNotBlank()) {
+                                val next = if (briefInput.isBlank()) clip else "$briefInput\n$clip"
+                                briefInput = next
+                                repository.saveBriefDraft(proj.id, next)
+                            }
+                        }
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                )
+            }
             Text(
                 text = "Mic",
                 style = MuseType.Meta,
@@ -446,6 +558,7 @@ fun StudioProjectScreen(
                         if (briefInput.isNotBlank() || pendingAttachmentLabels.isNotEmpty()) {
                             onSendBrief(proj.id, briefInput)
                             briefInput = ""
+                            repository.clearBriefDraft(proj.id)
                         }
                     }
                     .padding(horizontal = 14.dp, vertical = 8.dp)
@@ -453,6 +566,18 @@ fun StudioProjectScreen(
                 Text("Kirim", style = MuseType.Label, color = palette.onAccent)
             }
         }
+    }
+
+    readerMessage?.let { msg ->
+        ModeBacaBottomSheet(
+            title = "${msg.senderName}${if (msg.senderContainerId.isNotBlank()) " · ${msg.senderContainerId}" else ""}",
+            markdownContent = msg.displayContent,
+            fontScale = readerFontScale,
+            onChangeFontScale = onChangeReaderFontScale,
+            onExportMarkdown = onExportMarkdown,
+            onDismiss = { readerMessage = null },
+            onShowBanner = onShowBanner
+        )
     }
 }
 

@@ -97,6 +97,21 @@ class MuseRepository(context: Context) {
 
     fun removeLocalPin() = prefs.edit().remove(KEY_LOCAL_PIN_SALT).remove(KEY_LOCAL_PIN_HASH).apply()
 
+    fun loadBriefDraft(projectId: String): String =
+        prefs.getString("${KEY_BRIEF_DRAFT_PREFIX}$projectId", "") ?: ""
+
+    fun saveBriefDraft(projectId: String, draft: String) =
+        prefs.edit().putString("${KEY_BRIEF_DRAFT_PREFIX}$projectId", draft).apply()
+
+    fun clearBriefDraft(projectId: String) =
+        prefs.edit().remove("${KEY_BRIEF_DRAFT_PREFIX}$projectId").apply()
+
+    fun loadReaderFontScale(): Float =
+        prefs.getFloat(KEY_READER_FONT_SCALE, 1.0f).coerceIn(0.95f, 1.35f)
+
+    fun saveReaderFontScale(scale: Float) =
+        prefs.edit().putFloat(KEY_READER_FONT_SCALE, scale.coerceIn(0.95f, 1.35f)).apply()
+
     fun loadWorkspace(): WorkspaceSnapshot {
         if (!workspaceFile.exists()) return migrateNonDestructive(WorkspaceSnapshot())
         return runCatching {
@@ -539,6 +554,8 @@ class MuseRepository(context: Context) {
         private const val KEY_CLOUD_COOKIE = "cloud_auth_cookie"
         private const val KEY_LOCAL_PIN_SALT = "local_pin_salt"
         private const val KEY_LOCAL_PIN_HASH = "local_pin_hash"
+        private const val KEY_BRIEF_DRAFT_PREFIX = "brief_draft_"
+        private const val KEY_READER_FONT_SCALE = "reader_font_scale"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     }
 }

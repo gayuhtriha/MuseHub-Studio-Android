@@ -6,11 +6,13 @@ import androidx.compose.ui.platform.LocalContext
 import id.gayuh.musehub.studio.core.MainDestination
 import id.gayuh.musehub.studio.core.MuseAccount
 import id.gayuh.musehub.studio.core.MuseCortexEngine
+import id.gayuh.musehub.studio.core.MuseRustRuntime
 import id.gayuh.musehub.studio.core.MuseSkillEngine
 import id.gayuh.musehub.studio.core.MuseVectorVaultEngine
 import id.gayuh.musehub.studio.core.ObsidianMemoryNode
 import id.gayuh.musehub.studio.core.ProjectRunner
 import id.gayuh.musehub.studio.core.ProjectWorkspace
+import id.gayuh.musehub.studio.core.SeatHealthInfo
 import id.gayuh.musehub.studio.core.ThemePreference
 import id.gayuh.musehub.studio.core.WebTabRuntimeState
 import id.gayuh.musehub.studio.core.WorkspaceSnapshot
@@ -31,9 +33,14 @@ fun MuseDestinationRouter(
     onSelectProject: (String) -> Unit,
     activeAccount: MuseAccount?,
     tabStates: Map<String, WebTabRuntimeState>,
+    unhealthySeats: List<SeatHealthInfo>,
     webPool: MuseWebProfilePool,
     projectRunner: ProjectRunner,
+    rustRuntime: MuseRustRuntime,
     repository: MuseRepository,
+    readerFontScale: Float,
+    onChangeReaderFontScale: (Float) -> Unit,
+    onExportMarkdown: (String, String) -> Unit,
     themePref: ThemePreference,
     onChangeTheme: (ThemePreference) -> Unit,
     cloudUrl: String,
@@ -60,8 +67,13 @@ fun MuseDestinationRouter(
             activeProject = activeProject,
             accounts = snapshot.accounts,
             tabStates = tabStates,
+            unhealthySeats = unhealthySeats,
             isProjectRunning = { pid -> projectRunner.isProjectRunning(pid) },
             pendingAttachmentLabels = pendingAttachmentLabels,
+            repository = repository,
+            readerFontScale = readerFontScale,
+            onChangeReaderFontScale = onChangeReaderFontScale,
+            onExportMarkdown = onExportMarkdown,
             onSelectProject = onSelectProject,
             onCreateProject = { title ->
                 val newProj = ProjectWorkspace(
@@ -92,6 +104,14 @@ fun MuseDestinationRouter(
                 onShowBanner(if (positive) "Feedback 👍 meningkatkan confidence skill." else "Feedback 👎 menurunkan skor skill terkait.")
             },
             onShowBanner = onShowBanner
+        )
+
+        MainDestination.ALUR -> AlurDelegationScreen(
+            projects = snapshot.projectWorkspaces,
+            activeProject = activeProject,
+            rustRuntime = rustRuntime,
+            unhealthySeats = unhealthySeats,
+            onExportMarkdown = onExportMarkdown
         )
 
         MainDestination.OTAK_SKILL -> OtakAndSkillScreen(

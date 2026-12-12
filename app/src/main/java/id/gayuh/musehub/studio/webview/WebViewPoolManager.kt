@@ -1,12 +1,15 @@
 package id.gayuh.musehub.studio.webview
 
+import android.annotation.SuppressLint
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import id.gayuh.musehub.studio.core.MuseRustRuntime
 import org.json.JSONArray
@@ -15,6 +18,7 @@ import uniffi.musehub_core.SqliteWorker
 import uniffi.musehub_core.SwarmAction
 import uniffi.musehub_core.SwarmEngine
 import uniffi.musehub_core.htmlFragmentToMarkdown
+import java.util.concurrent.ConcurrentHashMap
 
 data class SelectorConfigDto(
     val promptInputSelectors: List<String>,
@@ -26,7 +30,8 @@ data class SelectorConfigDto(
 
 /**
  * Thin Kotlin Driver: 0 ms Z-Index Deck untuk CTR-01..CTR-05.
- * Seluruh selector dibaca dinamis dari Rust/SQLite dan seluruh perintah datang dari SwarmEngine.
+ * Mendukung persistent window attachment, PageVisibility anti-throttle, staggered pre-warming,
+ * guard pengiriman (~2 detik), ekstraksi innerHTML->Markdown, dan seat health monitoring.
  */
 class WebViewPoolManager(
     private val context: Context,
@@ -34,8 +39,13 @@ class WebViewPoolManager(
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pool = linkedMapOf<String, WebView>()
+    private val inFlightCodes = ConcurrentHashMap.newKeySet<String>()
+    private val lastDomGrowthMs = ConcurrentHashMap<String, Long>()
+    private val lastDomDigest = ConcurrentHashMap<String, Int>()
     private var activeCode: String = "CTR-01"
     private var cachedSelectors: SelectorConfigDto? = null
+    @Volatile
+    private var isLowMemoryMode: Boolean = false
 
     fun loadSelectorsFromRust(sqliteWorker: SqliteWorker, swarmEngine: SwarmEngine): SelectorConfigDto {
         val cfg = runCatching { sqliteWorker.loadSelectorConfig() }
@@ -44,13 +54,49 @@ class WebViewPoolManager(
         return MuseRustRuntime.toSelectorDto(cfg).also { cachedSelectors = it }
     }
 
-    fun ensureContainer(code: String, startUrl: String): WebView {
+    fun markInFlight(code: String, active: Boolean) {
+        if (active) {
+            inFlightCodes.add(code)
+            lastDomGrowthMs[code] = System.currentTimeMillis()
+            mainHandler.post {
+                pool[code]?.let { wv ->
+                    wv.onResume()
+                    wv.resumeTimers()
+                }
+            }
+        } else {
+            inFlightCodes.remove(code)
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun ensureContainer(code: String, startUrl: String, onInitialLoaded: (() -> Unit)? = null): WebView {
         pool[code]?.let { return it }
+        var loadedNotified = false
         val wv = WebView(context).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.cacheMode = WebSettings.LOAD_DEFAULT
             visibility = if (code == activeCode) View.VISIBLE else View.INVISIBLE
+            webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    view?.evaluateJavascript(VISIBILITY_SHIM_JS, null)
+                    val lowerUrl = url.orEmpty().lowercase()
+                    if (lowerUrl.contains("accounts.google.") || lowerUrl.contains("/login") || lowerUrl.contains("auth.meta.com")) {
+                        MuseRustRuntime.activeInstance()?.reportSeatUnhealthy(code, "Redirect ke halaman login/auth")
+                    }
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    view?.evaluateJavascript(VISIBILITY_SHIM_JS, null)
+                    if (!loadedNotified) {
+                        loadedNotified = true
+                        onInitialLoaded?.invoke()
+                    }
+                }
+            }
             loadUrl(startUrl)
         }
         pool[code] = wv
@@ -61,10 +107,46 @@ class WebViewPoolManager(
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
+        resizeAllToMatchParent()
         return wv
     }
 
-    /** Perpindahan 0 ms tanpa reload halaman. */
+    /** Pastikan container & seluruh WebView selalu MATCH_PARENT saat viewport IME/layar berubah. */
+    fun resizeAllToMatchParent() {
+        mainHandler.post {
+            deckContainer.requestLayout()
+            pool.values.forEach { wv ->
+                val lp = wv.layoutParams
+                if (lp == null || lp.width != FrameLayout.LayoutParams.MATCH_PARENT || lp.height != FrameLayout.LayoutParams.MATCH_PARENT) {
+                    wv.layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                }
+                wv.requestLayout()
+            }
+        }
+    }
+
+    /**
+     * Staggered Pre-Warming CTR-01..CTR-05 saat cold start (jeda 1.7 detik per seat).
+     * Menunda pre-warming kontainer menganggur jika RAM perangkat rendah.
+     */
+    fun startStaggeredPreWarming(accounts: List<Pair<String, String>>) {
+        val primary = accounts.firstOrNull() ?: return
+        ensureContainer(primary.first, primary.second) {
+            val remaining = accounts.drop(1)
+            remaining.forEachIndexed { idx, (code, url) ->
+                mainHandler.postDelayed({
+                    if (!isLowMemoryMode) {
+                        ensureContainer(code, url)
+                    }
+                }, (idx + 1) * 1700L)
+            }
+        }
+    }
+
+    /** Perpindahan 0 ms tanpa reload halaman dan tanpa onPause pada worker aktif. */
     fun switchTo(code: String) {
         activeCode = code
         mainHandler.post {
@@ -74,12 +156,14 @@ class WebViewPoolManager(
                 if (isTarget) {
                     view.bringToFront()
                     view.onResume()
+                    view.resumeTimers()
                 }
             }
+            resizeAllToMatchParent()
         }
     }
 
-    /** Injeksi prompt Base64 aman dengan jitter dari Rust Core. */
+    /** Injeksi prompt Base64 aman dengan jitter dari Rust Core + Guard "Still sending" ~2 detik. */
     fun injectBase64Prompt(
         code: String,
         payloadBase64: String,
@@ -87,9 +171,11 @@ class WebViewPoolManager(
         selectors: SelectorConfigDto
     ) {
         val wv = pool[code] ?: return
+        markInFlight(code, true)
         val cfgJson = JSONObject().apply {
             put("inputs", JSONArray(selectors.promptInputSelectors))
             put("sends", JSONArray(selectors.sendButtonSelectors))
+            put("stops", JSONArray(selectors.stopButtonSelectors))
         }.toString()
 
         val js = """
@@ -118,12 +204,42 @@ class WebViewPoolManager(
             })(${JSONObject.quote(payloadBase64)}, $cfgJson);
         """.trimIndent()
 
-        mainHandler.postDelayed({ wv.evaluateJavascript(js, null) }, jitterMs.coerceIn(0, 3000))
+        val guardJs = """
+            (function(cfg) {
+              function findFirst(list) {
+                for (var i = 0; i < list.length; i++) {
+                  var el = document.querySelector(list[i]);
+                  if (el) return el;
+                }
+                return null;
+              }
+              var stopBtn = findFirst(cfg.stops);
+              if (stopBtn) return 'GENERATING';
+              var input = findFirst(cfg.inputs);
+              var val = input ? (('value' in input ? input.value : input.textContent) || '').trim() : '';
+              if (val.length > 0) {
+                var btn = findFirst(cfg.sends);
+                if (btn && !btn.disabled) { btn.click(); return 'RETRIED_SEND'; }
+              }
+              return 'IDLE_OK';
+            })($cfgJson);
+        """.trimIndent()
+
+        val delay = jitterMs.coerceIn(0, 3000)
+        mainHandler.postDelayed({
+            wv.onResume()
+            wv.resumeTimers()
+            wv.evaluateJavascript(js, null)
+            mainHandler.postDelayed({
+                wv.evaluateJavascript(guardJs, null)
+            }, 2000L)
+        }, delay)
     }
 
     /** Klik tombol Stop untuk Emergency Stop berbasis epoch dari Rust. */
     fun pressStopButton(code: String, selectors: SelectorConfigDto) {
         val wv = pool[code] ?: return
+        markInFlight(code, false)
         val stopArr = JSONArray(selectors.stopButtonSelectors).toString()
         val js = """
             (function(list) {
@@ -137,7 +253,32 @@ class WebViewPoolManager(
         mainHandler.post { wv.evaluateJavascript(js, null) }
     }
 
-    /** Ekstraksi DOM aman terhadap Trusted Types (tanpa menulis innerHTML mentah). */
+    /** Hentikan paksa seluruh generasi muse.ai di semua WebView aktif. */
+    fun abortAllGenerations(selectors: SelectorConfigDto) {
+        val stopArr = JSONArray(selectors.stopButtonSelectors).toString()
+        val js = """
+            (function(list) {
+              for (var i = 0; i < list.length; i++) {
+                var btn = document.querySelector(list[i]);
+                if (btn) btn.click();
+              }
+              var iconStop = document.querySelector('button svg rect, button[aria-label*="Stop"], button[aria-label*="Hentikan"]');
+              if (iconStop && iconStop.closest('button')) iconStop.closest('button').click();
+              return 'ABORTED';
+            })($stopArr);
+        """.trimIndent()
+        mainHandler.post {
+            pool.forEach { (code, wv) ->
+                inFlightCodes.remove(code)
+                wv.evaluateJavascript(js, null)
+            }
+        }
+    }
+
+    /**
+     * Ekstraksi DOM aman via innerHTML (bebas bug cloneNode.innerText) -> Rust htmlFragmentToMarkdown.
+     * Sekaligus memantau rate-limit & heartbeat growth > 75 detik saat in_flight.
+     */
     fun extractLatestAssistantText(
         code: String,
         selectors: SelectorConfigDto,
@@ -151,7 +292,8 @@ class WebViewPoolManager(
                 var nodes = document.querySelectorAll(list[i]);
                 if (nodes && nodes.length > 0) {
                   var clone = nodes[nodes.length - 1].cloneNode(true);
-                  return clone.innerText || clone.textContent || '';
+                  clone.querySelectorAll('script,style').forEach(function(n) { n.remove(); });
+                  return clone.innerHTML || '';
                 }
               }
               return '';
@@ -159,12 +301,34 @@ class WebViewPoolManager(
         """.trimIndent()
         mainHandler.post {
             wv.evaluateJavascript(js) { raw ->
-                val unquoted = if (raw != null && raw.length >= 2 && raw.startsWith("\"")) {
+                val rawHtml = if (raw != null && raw.length >= 2 && raw.startsWith("\"")) {
                     JSONObject("{\"v\":$raw}").optString("v", "")
                 } else {
                     ""
                 }
-                onResult(unquoted)
+                val md = htmlFragmentToMarkdown(rawHtml)
+                checkSeatHealth(code, md)
+                onResult(md)
+            }
+        }
+    }
+
+    private fun checkSeatHealth(code: String, content: String) {
+        val lower = content.lowercase()
+        if (lower.contains("rate limit") || lower.contains("too many requests") || lower.contains("quota exceeded")) {
+            MuseRustRuntime.activeInstance()?.reportSeatUnhealthy(code, "Rate-limit muse.ai terdeteksi")
+            return
+        }
+        val hash = content.hashCode()
+        val now = System.currentTimeMillis()
+        if (lastDomDigest[code] != hash) {
+            lastDomDigest[code] = hash
+            lastDomGrowthMs[code] = now
+            MuseRustRuntime.activeInstance()?.markSeatHealthy(code)
+        } else if (inFlightCodes.contains(code)) {
+            val last = lastDomGrowthMs[code] ?: now
+            if (now - last > 75_000L) {
+                MuseRustRuntime.activeInstance()?.reportSeatUnhealthy(code, "Timeout heartbeat DOM > 75 detik")
             }
         }
     }
@@ -179,7 +343,9 @@ class WebViewPoolManager(
         onWakeOrchestrator: (String, String) -> Unit = { _, _ -> },
         onEscalate: (String, String) -> Unit = { _, _ -> }
     ): List<SwarmAction> {
+        markInFlight(code, false)
         val markdown = htmlFragmentToMarkdown(rawHtmlOrText)
+        checkSeatHealth(code, markdown)
         val actions = swarmEngine.processTurnOutput(
             taskEpoch = taskEpoch,
             source = MuseRustRuntime.toRustContainerId(code),
@@ -216,13 +382,28 @@ class WebViewPoolManager(
 
     fun onTrimMemory(level: Int, notifyRustMemoryPressure: (Boolean) -> Unit) {
         val isLow = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        isLowMemoryMode = isLow
         notifyRustMemoryPressure(isLow)
         if (isLow) {
             mainHandler.post {
                 pool.forEach { (id, view) ->
-                    if (id != activeCode) view.onPause()
+                    // Jangan pernah onPause() pada kontainer yang berstatus in_flight di SwarmEngine
+                    if (id != activeCode && !inFlightCodes.contains(id)) {
+                        view.onPause()
+                    }
                 }
             }
         }
+    }
+
+    companion object {
+        private const val VISIBILITY_SHIM_JS = """
+            (function(){
+              try {
+                Object.defineProperty(document, 'visibilityState', { get: function(){ return 'visible'; }, configurable: true });
+                Object.defineProperty(document, 'hidden', { get: function(){ return false; }, configurable: true });
+              } catch(e) {}
+            })();
+        """
     }
 }

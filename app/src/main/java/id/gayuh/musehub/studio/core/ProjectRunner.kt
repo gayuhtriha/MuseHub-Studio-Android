@@ -43,6 +43,7 @@ class ProjectRunner(
         attachmentLabels: List<String> = emptyList()
     ) {
         if (userBrief.isBlank() && attachmentLabels.isEmpty()) return
+        rustRuntime.clearEmergencyStop()
         val fullBrief = buildString {
             append(userBrief.trim())
             if (attachmentLabels.isNotEmpty()) {
@@ -70,16 +71,21 @@ class ProjectRunner(
         }
 
         activeJobs[projectId]?.cancel()
+        val jobKey = "proj-$projectId"
         val job = scope.launch {
+            rustRuntime.acquireSmartWakeLock()
             try {
                 runSwarmTurn(projectId, fullBrief)
             } finally {
+                rustRuntime.unregisterJob(jobKey)
+                rustRuntime.releaseSmartWakeLock()
                 activeJobs.remove(projectId)
                 syncForegroundNotification()
             }
         }
         activeJobs[projectId] = job
-        syncForegroundNotification()
+        rustRuntime.registerJob(jobKey, job)
+        syncForegroundNotification(userInitiated = true)
     }
 
     private suspend fun runSwarmTurn(projectId: String, userBrief: String) {
@@ -98,11 +104,24 @@ class ProjectRunner(
         runCatching { rustRuntime.sqliteWorker.appendBatchLog(batchId, "START|$projectId|nonce=$batchNonce") }
 
         var orchestrator = resolveOrchestrator(project, accounts)
+        val orchStartMs = System.currentTimeMillis()
         var turnResult = executeContainerTurn(
             projectId = projectId,
             account = orchestrator,
             promptText = buildPromptForAccount(snap, project, orchestrator, userBrief, isInitialTurn = project.projectSessionUrls[orchestrator.containerId].isNullOrBlank())
         )
+        rustRuntime.recordDelegation(
+            projectId = project.id,
+            projectTitle = project.title,
+            fromSeat = "USER",
+            toSeat = orchestrator.containerId,
+            roleLabel = orchestrator.role,
+            taskTag = "ORCHESTRATE",
+            briefPreview = userBrief.take(120),
+            status = if (turnResult.ok) "done" else "error",
+            durationMs = System.currentTimeMillis() - orchStartMs
+        )
+        if (rustRuntime.isEmergencyStopped) return
 
         if (turnResult.quotaExhausted) {
             val backup = MuseSkillEngine.findFailoverOrchestrator(accounts, orchestrator.containerId)
@@ -181,7 +200,19 @@ class ProjectRunner(
                                 latestSnap, latestProj, worker, del.taskPrompt,
                                 isInitialTurn = latestProj.projectSessionUrls[worker.containerId].isNullOrBlank()
                             )
+                            val wStartMs = System.currentTimeMillis()
                             val wRes = executeContainerTurn(projectId, worker, wPrompt)
+                            rustRuntime.recordDelegation(
+                                projectId = latestProj.id,
+                                projectTitle = latestProj.title,
+                                fromSeat = orchestrator.containerId,
+                                toSeat = worker.containerId,
+                                roleLabel = latestProj.projectRoleOverrides[worker.containerId] ?: worker.role,
+                                taskTag = "DELEGATE",
+                                briefPreview = del.taskPrompt.take(120),
+                                status = if (wRes.ok) "done" else "error",
+                                durationMs = System.currentTimeMillis() - wStartMs
+                            )
                             worker to wRes
                         } else null
                     }
@@ -456,12 +487,12 @@ class ProjectRunner(
         }
     }
 
-    private fun syncForegroundNotification() {
+    private fun syncForegroundNotification(userInitiated: Boolean = false) {
         val count = activeJobs.values.count { it.isActive }
         if (count > 0) {
             val activeProj = getSnapshot().projectWorkspaces.firstOrNull { isProjectRunning(it.id) }
             val label = activeProj?.activeStepLabel?.ifBlank { "Menjalankan orkestrasi..." } ?: "Berjalan di latar belakang"
-            MuseHubForegroundService.startOrUpdate(appContext, "MuseHub Swarm ($count project) · $label")
+            MuseHubForegroundService.startOrUpdate(appContext, "MuseHub Swarm ($count project) · $label", userInitiated = userInitiated)
         } else {
             MuseHubForegroundService.stop(appContext)
         }

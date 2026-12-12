@@ -22,23 +22,24 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -51,10 +52,12 @@ import id.gayuh.musehub.studio.core.MuseCortexEngine
 import id.gayuh.musehub.studio.core.MuseRustRuntime
 import id.gayuh.musehub.studio.core.OperatorNote
 import id.gayuh.musehub.studio.core.ProjectRunner
+import id.gayuh.musehub.studio.core.SeatHealthInfo
 import id.gayuh.musehub.studio.core.ThemePreference
 import id.gayuh.musehub.studio.core.WebTabRuntimeState
 import id.gayuh.musehub.studio.core.WorkspaceSnapshot
 import id.gayuh.musehub.studio.data.MuseRepository
+import id.gayuh.musehub.studio.sync.MuseHubSyncRunner
 import id.gayuh.musehub.studio.ui.screens.AddAccountBottomSheet
 import id.gayuh.musehub.studio.ui.screens.CommandPaletteSheet
 import id.gayuh.musehub.studio.ui.screens.FloatingBottomNavBar
@@ -67,7 +70,6 @@ import id.gayuh.musehub.studio.ui.screens.TopStudioFloatingHeader
 import id.gayuh.musehub.studio.ui.theme.LocalMusePalette
 import id.gayuh.musehub.studio.ui.theme.MuseHubTheme
 import id.gayuh.musehub.studio.ui.theme.MuseType
-import id.gayuh.musehub.studio.sync.MuseHubSyncRunner
 import id.gayuh.musehub.studio.webview.MuseWebProfilePool
 import id.gayuh.musehub.studio.webview.WebViewPoolManager
 import kotlinx.coroutines.Dispatchers
@@ -80,6 +82,8 @@ class MainActivity : ComponentActivity() {
     private var onChatAttachmentsPicked: ((List<String>) -> Unit)? = null
     private var onVoiceResult: ((String) -> Unit)? = null
     private var trimMemoryBridge: ((Int) -> Unit)? = null
+    private var pendingMarkdownContent: String = ""
+    private var onExportResult: ((Boolean, String) -> Unit)? = null
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -91,6 +95,22 @@ class MainActivity : ComponentActivity() {
         } else {
             val labels = uris.mapNotNull { it.lastPathSegment?.substringAfterLast('/') ?: it.toString() }
             onChatAttachmentsPicked?.invoke(labels)
+        }
+    }
+
+    private val exportMarkdownLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri ->
+        val content = pendingMarkdownContent
+        pendingMarkdownContent = ""
+        if (uri == null || content.isBlank()) return@registerForActivityResult
+        runCatching {
+            contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+            }
+            onExportResult?.invoke(true, "File .md berhasil disimpan.")
+        }.onFailure { err ->
+            onExportResult?.invoke(false, "Gagal menyimpan .md: ${err.message}")
         }
     }
 
@@ -149,6 +169,12 @@ class MainActivity : ComponentActivity() {
                             putExtra(RecognizerIntent.EXTRA_PROMPT, "Ucapkan brief project...")
                         }
                         runCatching { voiceLauncher.launch(intent) }
+                    },
+                    onLaunchMarkdownExport = { title, content, onDone ->
+                        pendingMarkdownContent = content
+                        onExportResult = onDone
+                        val safeName = title.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(40).ifBlank { "musehub_report" }
+                        runCatching { exportMarkdownLauncher.launch("$safeName.md") }
                     }
                 )
             }
@@ -165,7 +191,8 @@ private fun MuseHubStudioRoot(
     onRegisterTrimMemory: ((Int) -> Unit) -> Unit,
     onLaunchWebFilePicker: (ValueCallback<Array<Uri>>) -> Boolean,
     onLaunchChatFilePicker: ((List<String>) -> Unit) -> Unit,
-    onLaunchVoiceInput: ((String) -> Unit) -> Unit
+    onLaunchVoiceInput: ((String) -> Unit) -> Unit,
+    onLaunchMarkdownExport: (String, String, (Boolean, String) -> Unit) -> Unit
 ) {
     val palette = LocalMusePalette.current
     val context = LocalContext.current
@@ -182,6 +209,9 @@ private fun MuseHubStudioRoot(
     var cloudUrl by remember { mutableStateOf(repository.loadCloudBaseUrl()) }
     var cloudConnected by remember { mutableStateOf(repository.loadCloudAuthCookie().isNotBlank()) }
     var cloudBusy by remember { mutableStateOf(false) }
+
+    var readerFontScale by remember { mutableFloatStateOf(repository.loadReaderFontScale()) }
+    var unhealthySeats by remember { mutableStateOf<List<SeatHealthInfo>>(emptyList()) }
 
     var drawerOpen by remember { mutableStateOf(false) }
     var commandPaletteOpen by remember { mutableStateOf(false) }
@@ -230,17 +260,29 @@ private fun MuseHubStudioRoot(
         }
     }
 
+    val deckContainer = remember { FrameLayout(context.applicationContext) }
     val poolManager = remember {
-        WebViewPoolManager(context.applicationContext, FrameLayout(context.applicationContext)).apply {
+        WebViewPoolManager(context.applicationContext, deckContainer).apply {
             loadSelectorsFromRust(rustRuntime.sqliteWorker, rustRuntime.swarmEngine)
         }
     }
 
     LaunchedEffect(Unit) {
         rustRuntime.attachDrivers(webPool, poolManager)
+        rustRuntime.setSeatUnhealthyListener { _, _ ->
+            scope.launch(Dispatchers.Main) {
+                unhealthySeats = rustRuntime.getUnhealthySeats()
+            }
+        }
         onRegisterTrimMemory { level ->
             val isLow = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
             rustRuntime.onTrimMemory(level, isLow)
+        }
+    }
+
+    LaunchedEffect(snapshot.accounts.size) {
+        if (snapshot.accounts.isNotEmpty()) {
+            webPool.startStaggeredPreWarming(context, snapshot.accounts)
         }
     }
 
@@ -253,6 +295,7 @@ private fun MuseHubStudioRoot(
             updateSnapshot = { transform ->
                 scope.launch(Dispatchers.Main) {
                     persist(transform(snapshot))
+                    unhealthySeats = rustRuntime.getUnhealthySeats()
                 }
             },
             onBanner = { msg -> scope.launch(Dispatchers.Main) { showBanner(msg) } }
@@ -278,18 +321,25 @@ private fun MuseHubStudioRoot(
         return
     }
 
-    val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val imeBottomInset = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
     val isKeyboardVisible = imeBottomInset > (navBottomInset + 48.dp)
 
+    LaunchedEffect(isKeyboardVisible, intipLayarContainerId) {
+        webPool.resizeAllToMatchParent()
+        poolManager.resizeAllToMatchParent()
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(palette.canvas)) {
-        // 1dp transparent Keep-Alive Host so active worker WebViews stay attached without calling onPause()
+        // Persistent Window Attachment: deck WebView selalu ter-mount di lapisan belakang (alpha 0.01f)
         AndroidView(
-            modifier = Modifier.size(1.dp).alpha(0f),
+            modifier = Modifier.size(1.dp).alpha(0.01f),
             factory = { ctx ->
                 FrameLayout(ctx).apply {
-                    layoutParams = ViewGroup.LayoutParams(1, 1)
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
                 }
             },
             update = { host ->
@@ -297,10 +347,12 @@ private fun MuseHubStudioRoot(
             }
         )
 
+        // Kolom Utama: Header + Konten (weight 1f) + Menu Bawah Solid (terpisah tegas, nol tumpang tindih)
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = topInset, bottom = if (isKeyboardVisible) imeBottomInset else 0.dp)
+                .statusBarsPadding()
+                .imePadding()
         ) {
             TopStudioFloatingHeader(
                 destination = destination,
@@ -338,9 +390,19 @@ private fun MuseHubStudioRoot(
                     onSelectProject = { activeProjectId = it },
                     activeAccount = activeAccount,
                     tabStates = tabStates,
+                    unhealthySeats = unhealthySeats,
                     webPool = webPool,
                     projectRunner = projectRunner,
+                    rustRuntime = rustRuntime,
                     repository = repository,
+                    readerFontScale = readerFontScale,
+                    onChangeReaderFontScale = { scale ->
+                        readerFontScale = scale
+                        repository.saveReaderFontScale(scale)
+                    },
+                    onExportMarkdown = { title, content ->
+                        onLaunchMarkdownExport(title, content) { _, msg -> showBanner(msg) }
+                    },
                     themePref = themePref,
                     onChangeTheme = onChangeTheme,
                     cloudUrl = cloudUrl,
@@ -366,20 +428,17 @@ private fun MuseHubStudioRoot(
                     onShowBanner = { showBanner(it) }
                 )
             }
-        }
 
-        if (!isKeyboardVisible && intipLayarContainerId == null) {
-            Box(modifier = Modifier.align(Alignment.BottomCenter)) {
+            if (!isKeyboardVisible && intipLayarContainerId == null) {
                 FloatingBottomNavBar(
                     destination = destination,
-                    bottomInset = navBottomInset,
                     onSelectDestination = { destination = it }
                 )
             }
         }
 
         if (intipLayarContainerId != null) {
-            Box(modifier = Modifier.fillMaxSize().padding(top = topInset, bottom = navBottomInset)) {
+            Box(modifier = Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
                 IntipLayarModal(
                     accounts = snapshot.accounts,
                     selectedContainerId = intipLayarContainerId ?: "CTR-01",

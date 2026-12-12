@@ -191,7 +191,12 @@ fun IntipLayarModal(
                         if (wv.parent !== container) {
                             container.removeAllViews()
                             (wv.parent as? ViewGroup)?.removeView(wv)
+                            wv.layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
                             container.addView(wv)
+                            wv.requestLayout()
                         }
                     }
                 )

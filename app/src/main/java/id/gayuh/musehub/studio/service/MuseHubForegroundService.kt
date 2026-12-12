@@ -19,11 +19,15 @@ class MuseHubForegroundService : Service() {
         const val NOTIF_ID = 14501
         const val ACTION_EMERGENCY_STOP = "id.gayuh.musehub.studio.ACTION_EMERGENCY_STOP"
         private const val EXTRA_STATUS = "extra_status"
+        private const val EXTRA_USER_START = "extra_user_start"
 
-        fun startOrUpdate(context: Context, statusText: String) {
+        fun startOrUpdate(context: Context, statusText: String, userInitiated: Boolean = true) {
+            val runtime = MuseRustRuntime.activeInstance()
+            if (runtime?.isEmergencyStopped == true && !userInitiated) return
             runCatching {
                 val intent = Intent(context, MuseHubForegroundService::class.java).apply {
                     putExtra(EXTRA_STATUS, statusText)
+                    putExtra(EXTRA_USER_START, userInitiated)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(intent)
@@ -46,12 +50,20 @@ class MuseHubForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val runtime = MuseRustRuntime.activeInstance()
         if (intent?.action == ACTION_EMERGENCY_STOP) {
-            MuseRustRuntime.activeInstance()?.emergencyStopAll()
+            runtime?.emergencyStopAll()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf(startId)
             return START_NOT_STICKY
         }
+
+        if (runtime?.isEmergencyStopped == true && intent?.getBooleanExtra(EXTRA_USER_START, false) != true) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+
         val statusText = intent?.getStringExtra(EXTRA_STATUS)?.takeIf { it.isNotBlank() }
             ?: "MuseHub Swarm aktif"
         val notification = buildNotification(statusText)
@@ -60,12 +72,10 @@ class MuseHubForegroundService : Service() {
         } else {
             startForeground(NOTIF_ID, notification)
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
-    /**
-     * Kepatuhan Android 15+ (API 35): hentikan layanan rapi bila batas durasi dataSync tercapai.
-     */
+    /** Kepatuhan Android 15+ (API 35): hentikan layanan rapi bila batas durasi dataSync tercapai. */
     override fun onTimeout(startId: Int, fgsType: Int) {
         MuseRustRuntime.activeInstance()?.emergencyStopAll()
         stopForeground(STOP_FOREGROUND_REMOVE)

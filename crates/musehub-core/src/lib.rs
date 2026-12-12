@@ -438,22 +438,41 @@ impl SwarmEngine {
 
     pub fn html_fragment_to_markdown(html: &str) -> String {
         let normalized = html
+            .replace("</td>", " | ")
+            .replace("</th>", " | ")
+            .replace("</tr>", "\n")
+            .replace("</table>", "\n\n")
             .replace("<br>", "\n")
             .replace("<br/>", "\n")
             .replace("<br />", "\n")
             .replace("</p>", "\n\n")
+            .replace("</h1>", "\n\n")
+            .replace("</h2>", "\n\n")
+            .replace("</h3>", "\n\n")
+            .replace("</h4>", "\n\n")
+            .replace("</blockquote>", "\n\n")
             .replace("</div>", "\n")
             .replace("</li>", "\n")
             .replace("<li>", "- ")
             .replace("<pre><code>", "\n```\n")
             .replace("</code></pre>", "\n```\n")
+            .replace("&nbsp;", " ")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&amp;", "&");
-        match HTML_TAG_RE.as_ref() {
-            Some(re) => re.replace_all(&normalized, "").trim().to_string(),
-            None => normalized.trim().to_string(),
-        }
+        let stripped = match HTML_TAG_RE.as_ref() {
+            Some(re) => re.replace_all(&normalized, "").to_string(),
+            None => normalized,
+        };
+        stripped
+            .lines()
+            .map(|l| l.trim_end())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_string()
     }
 
     pub fn redact_secrets(text: &str) -> String {
@@ -538,6 +557,16 @@ mod tests {
             engine.handle_worker_failure(ContainerId::Ctr03, "B02", "Timeout"),
             SwarmAction::EscalateAllWorkersExhausted { .. }
         ));
+    }
+
+
+    #[test]
+    fn test_html_table_and_paragraphs_preserve_separators() {
+        let html = "<p>Ringkasan</p><table><tr><th>Seat</th><th>Status</th></tr><tr><td>CTR-01</td><td>OK</td></tr></table>";
+        let md = SwarmEngine::html_fragment_to_markdown(html);
+        assert!(md.contains("Ringkasan"));
+        assert!(md.contains("Seat | Status"));
+        assert!(md.contains("CTR-01 | OK"));
     }
 
     #[test]
