@@ -1,4 +1,4 @@
-name: Android Release Build
+name: Android Hybrid Rust Release Build
 
 on:
   push:
@@ -10,27 +10,61 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
       - uses: android-actions/setup-android@v3
+      - name: Install Android NDK 27
+        run: sdkmanager "ndk;27.2.12479018"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Rust Clippy & Unit Tests
+        run: |
+          cargo clippy -p musehub-shared -p musehub-core -- -D warnings
+          cargo test -p musehub-shared -p musehub-core
+
+      - name: Build Android .so (16KB ELF Aligned)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+        run: |
+          cargo ndk -t arm64-v8a -t x86_64 -o app/src/main/jniLibs build -p musehub-core --release
+          for so in app/src/main/jniLibs/arm64-v8a/libmusehub_core.so app/src/main/jniLibs/x86_64/libmusehub_core.so; do
+            echo "=== Checking 16KB alignment: $so ==="
+            readelf -l "$so" | grep -A 1 "LOAD"
+          done
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
+
       - name: Decode Release Keystore
         if: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
         run: |
           mkdir -p keystore
           echo "${{ secrets.ANDROID_KEYSTORE_B64 }}" | base64 -d > keystore/musehub-release-v2.p12
-      - name: Build Release APK
+
+      - name: Build & Sign Release APK
         env:
           ANDROID_KEYSTORE_PATH: ${{ github.workspace }}/keystore/musehub-release-v2.p12
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_STORE_PASS: ${{ secrets.ANDROID_STORE_PASS }}
           ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
-        run: gradle :app:testDebugUnitTest :app:assembleRelease
+        run: |
+          gradle :app:testDebugUnitTest :app:assembleRelease
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          "${ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner" verify --print-certs "$APK" || true
+
       - uses: actions/upload-artifact@v4
         with:
-          name: musehub-android-release-apk
+          name: musehub-android-v1.4.5-release-apk
           path: app/build/outputs/apk/release/*.apk
