@@ -1,7 +1,9 @@
 package id.gayuh.musehub.studio.core
 
 import android.content.Context
-import id.gayuh.musehub.studio.service.OrchestratorForegroundService
+import id.gayuh.musehub.studio.service.MuseHubForegroundService
+import uniffi.musehub_core.SwarmAction
+import java.util.Base64
 import id.gayuh.musehub.studio.webview.MuseWebProfilePool
 import id.gayuh.musehub.studio.webview.ScheduledTurnResult
 import kotlinx.coroutines.CoroutineScope
@@ -18,6 +20,7 @@ import java.util.concurrent.ConcurrentHashMap
 class ProjectRunner(
     private val appContext: Context,
     private val webPool: MuseWebProfilePool,
+    private val rustRuntime: MuseRustRuntime = MuseRustRuntime.init(appContext),
     private val getSnapshot: () -> WorkspaceSnapshot,
     private val updateSnapshot: ((WorkspaceSnapshot) -> WorkspaceSnapshot) -> Unit,
     private val onBanner: (String) -> Unit
@@ -29,6 +32,7 @@ class ProjectRunner(
 
     fun stopProject(projectId: String) {
         activeJobs.remove(projectId)?.cancel()
+        rustRuntime.emergencyStopAll()
         updateProject(projectId) { it.copy(status = "idle", activeStepLabel = "") }
         syncForegroundNotification()
     }
@@ -88,6 +92,11 @@ class ProjectRunner(
             return
         }
 
+        val batchId = "batch-$projectId-${System.currentTimeMillis()}"
+        val rustEpoch = rustRuntime.swarmEngine.currentEpoch()
+        val batchNonce = rustRuntime.swarmEngine.startBatch(batchId, userBrief)
+        runCatching { rustRuntime.sqliteWorker.appendBatchLog(batchId, "START|$projectId|nonce=$batchNonce") }
+
         var orchestrator = resolveOrchestrator(project, accounts)
         var turnResult = executeContainerTurn(
             projectId = projectId,
@@ -117,10 +126,37 @@ class ProjectRunner(
         }
 
         if (!turnResult.ok) {
+            val failAction = rustRuntime.swarmEngine.handleWorkerFailure(
+                MuseRustRuntime.toRustContainerId(orchestrator.containerId),
+                batchId,
+                turnResult.text
+            )
+            rustRuntime.dispatchSwarmActions(
+                listOf(failAction),
+                onEscalateExhausted = { _, reason ->
+                    appendSystemMessage(projectId, reason)
+                }
+            )
             updateProject(projectId) { it.copy(status = "idle", activeStepLabel = "") }
             appendSystemMessage(projectId, turnResult.text)
             return
         }
+
+        val rustActions = rustRuntime.swarmEngine.processTurnOutput(
+            taskEpoch = rustEpoch,
+            source = MuseRustRuntime.toRustContainerId(orchestrator.containerId),
+            batchId = batchId,
+            rawMarkdown = turnResult.text
+        )
+        rustRuntime.dispatchSwarmActions(
+            actions = rustActions,
+            onWakeOrchestrator = { _, reportMd ->
+                runCatching { rustRuntime.sqliteWorker.appendBatchLog(batchId, "WAKE|${reportMd.take(120)}") }
+            },
+            onEscalateExhausted = { _, reason ->
+                appendSystemMessage(projectId, "Eskalasi Rust Swarm: $reason")
+            }
+        )
 
         harvestArtifactsAndSkills(projectId, orchestrator, turnResult)
         var parsed = MuseProtocolParser.parseProtocolResponse(turnResult.text)
@@ -424,13 +460,10 @@ class ProjectRunner(
         val count = activeJobs.values.count { it.isActive }
         if (count > 0) {
             val activeProj = getSnapshot().projectWorkspaces.firstOrNull { isProjectRunning(it.id) }
-            OrchestratorForegroundService.startOrUpdate(
-                appContext,
-                "MuseHub Swarm ($count project aktif)",
-                activeProj?.activeStepLabel?.ifBlank { "Menjalankan orkestrasi..." } ?: "Berjalan di latar belakang"
-            )
+            val label = activeProj?.activeStepLabel?.ifBlank { "Menjalankan orkestrasi..." } ?: "Berjalan di latar belakang"
+            MuseHubForegroundService.startOrUpdate(appContext, "MuseHub Swarm ($count project) · $label")
         } else {
-            OrchestratorForegroundService.stop(appContext)
+            MuseHubForegroundService.stop(appContext)
         }
     }
 }

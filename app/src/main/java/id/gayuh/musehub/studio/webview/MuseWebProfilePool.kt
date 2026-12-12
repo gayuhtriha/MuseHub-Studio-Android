@@ -447,6 +447,34 @@ class MuseWebProfilePool(
 
     fun destroyAll() = pool.keys.toList().forEach { removeAndDestroyContainer(it) }
 
+
+    fun pressStopButton(containerId: String) {
+        val wv = pool[containerId] ?: return
+        val stopList = domSelectors.stopButton.split(",").map { it.trim() }.filter { it.isNotBlank() }
+            .ifEmpty { listOf("button[aria-label*='Stop']", "button[data-testid*='stop']") }
+        val stopArr = org.json.JSONArray(stopList).toString()
+        val js = """
+            (function(list) {
+              for (var i = 0; i < list.length; i++) {
+                var btn = document.querySelector(list[i]);
+                if (btn) { btn.click(); return 'STOPPED'; }
+              }
+              return 'NOT_FOUND';
+            })($stopArr);
+        """.trimIndent()
+        wv.post { wv.evaluateJavascript(js, null) }
+    }
+
+    fun injectBase64Prompt(containerId: String, payloadBase64: String, jitterMs: Long = 0L) {
+        val wv = pool[containerId] ?: return
+        val text = runCatching {
+            String(android.util.Base64.decode(payloadBase64, android.util.Base64.DEFAULT), Charsets.UTF_8)
+        }.getOrDefault("")
+        if (text.isBlank()) return
+        val js = MuseDomScripts.buildInjectScript(JSONObject.quote(text), true, domSelectors)
+        wv.postDelayed({ wv.evaluateJavascript(js, null) }, jitterMs.coerceIn(0L, 3000L))
+    }
+
     private suspend fun evalJsSuspend(wv: WebView, script: String): String =
         suspendCancellableCoroutine { cont ->
             wv.evaluateJavascript(script) { raw -> if (cont.isActive) cont.resume(decodeJsString(raw)) }

@@ -8,8 +8,13 @@ import android.view.View
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.widget.FrameLayout
+import id.gayuh.musehub.studio.core.MuseRustRuntime
 import org.json.JSONArray
 import org.json.JSONObject
+import uniffi.musehub_core.SqliteWorker
+import uniffi.musehub_core.SwarmAction
+import uniffi.musehub_core.SwarmEngine
+import uniffi.musehub_core.htmlFragmentToMarkdown
 
 data class SelectorConfigDto(
     val promptInputSelectors: List<String>,
@@ -21,7 +26,7 @@ data class SelectorConfigDto(
 
 /**
  * Thin Kotlin Driver: 0 ms Z-Index Deck untuk CTR-01..CTR-05.
- * Tidak menyimpan state swarm atau selector statis; seluruh perintah datang dari musehub-core (Rust).
+ * Seluruh selector dibaca dinamis dari Rust/SQLite dan seluruh perintah datang dari SwarmEngine.
  */
 class WebViewPoolManager(
     private val context: Context,
@@ -30,13 +35,20 @@ class WebViewPoolManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pool = linkedMapOf<String, WebView>()
     private var activeCode: String = "CTR-01"
+    private var cachedSelectors: SelectorConfigDto? = null
+
+    fun loadSelectorsFromRust(sqliteWorker: SqliteWorker, swarmEngine: SwarmEngine): SelectorConfigDto {
+        val cfg = runCatching { sqliteWorker.loadSelectorConfig() }
+            .getOrElse { swarmEngine.getSelectorConfig() }
+        swarmEngine.updateSelectorConfig(cfg)
+        return MuseRustRuntime.toSelectorDto(cfg).also { cachedSelectors = it }
+    }
 
     fun ensureContainer(code: String, startUrl: String): WebView {
         pool[code]?.let { return it }
         val wv = WebView(context).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            settings.databaseEnabled = true
             settings.cacheMode = WebSettings.LOAD_DEFAULT
             visibility = if (code == activeCode) View.VISIBLE else View.INVISIBLE
             loadUrl(startUrl)
@@ -154,6 +166,51 @@ class WebViewPoolManager(
                 }
                 onResult(unquoted)
             }
+        }
+    }
+
+    /** Teruskan output DOM ke SwarmEngine.processTurnOutput() dan eksekusi seluruh SwarmAction. */
+    fun handleDomOutput(
+        swarmEngine: SwarmEngine,
+        taskEpoch: ULong,
+        code: String,
+        batchId: String,
+        rawHtmlOrText: String,
+        onWakeOrchestrator: (String, String) -> Unit = { _, _ -> },
+        onEscalate: (String, String) -> Unit = { _, _ -> }
+    ): List<SwarmAction> {
+        val markdown = htmlFragmentToMarkdown(rawHtmlOrText)
+        val actions = swarmEngine.processTurnOutput(
+            taskEpoch = taskEpoch,
+            source = MuseRustRuntime.toRustContainerId(code),
+            batchId = batchId,
+            rawMarkdown = markdown
+        )
+        val selectors = cachedSelectors ?: MuseRustRuntime.toSelectorDto(swarmEngine.getSelectorConfig())
+        actions.forEach { action ->
+            executeSwarmAction(action, selectors, onWakeOrchestrator, onEscalate)
+        }
+        return actions
+    }
+
+    fun executeSwarmAction(
+        action: SwarmAction,
+        selectors: SelectorConfigDto,
+        onWakeOrchestrator: (String, String) -> Unit = { _, _ -> },
+        onEscalate: (String, String) -> Unit = { _, _ -> }
+    ) {
+        when (action) {
+            is SwarmAction.InjectBase64Prompt -> {
+                val d = action.v1
+                injectBase64Prompt(MuseRustRuntime.toCode(d.target), d.payloadBase64, d.jitterMs.toLong(), selectors)
+            }
+            is SwarmAction.PressStopButton -> pressStopButton(MuseRustRuntime.toCode(action.target), selectors)
+            is SwarmAction.RequestProofRetry -> {
+                injectBase64Prompt(MuseRustRuntime.toCode(action.target), action.promptBase64, 400L, selectors)
+            }
+            is SwarmAction.WakeOrchestrator -> onWakeOrchestrator(action.batchId, action.reportMarkdown)
+            is SwarmAction.EscalateAllWorkersExhausted -> onEscalate(action.batchId, action.reason)
+            SwarmAction.NoOp -> Unit
         }
     }
 

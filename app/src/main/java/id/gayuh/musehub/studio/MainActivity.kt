@@ -48,6 +48,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import id.gayuh.musehub.studio.core.MainDestination
 import id.gayuh.musehub.studio.core.MuseAccount
 import id.gayuh.musehub.studio.core.MuseCortexEngine
+import id.gayuh.musehub.studio.core.MuseRustRuntime
 import id.gayuh.musehub.studio.core.OperatorNote
 import id.gayuh.musehub.studio.core.ProjectRunner
 import id.gayuh.musehub.studio.core.ThemePreference
@@ -66,7 +67,9 @@ import id.gayuh.musehub.studio.ui.screens.TopStudioFloatingHeader
 import id.gayuh.musehub.studio.ui.theme.LocalMusePalette
 import id.gayuh.musehub.studio.ui.theme.MuseHubTheme
 import id.gayuh.musehub.studio.ui.theme.MuseType
+import id.gayuh.musehub.studio.sync.MuseHubSyncRunner
 import id.gayuh.musehub.studio.webview.MuseWebProfilePool
+import id.gayuh.musehub.studio.webview.WebViewPoolManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -113,12 +116,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val repository = MuseRepository(applicationContext)
+        val rustRuntime = MuseRustRuntime.init(applicationContext)
 
         setContent {
             var themePref by remember { mutableStateOf(repository.loadThemePreference()) }
             MuseHubTheme(themePreference = themePref) {
                 MuseHubStudioRoot(
                     repository = repository,
+                    rustRuntime = rustRuntime,
                     themePref = themePref,
                     onChangeTheme = { next ->
                         themePref = next
@@ -154,6 +159,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun MuseHubStudioRoot(
     repository: MuseRepository,
+    rustRuntime: MuseRustRuntime,
     themePref: ThemePreference,
     onChangeTheme: (ThemePreference) -> Unit,
     onRegisterTrimMemory: ((Int) -> Unit) -> Unit,
@@ -191,11 +197,24 @@ private fun MuseHubStudioRoot(
         scope.launch { delay(3800); if (bannerMessage == msg) bannerMessage = null }
     }
 
+    val syncRunner = remember(cloudUrl) {
+        MuseHubSyncRunner(
+            endpointUrl = "${cloudUrl.trimEnd('/')}/api/muse/workspace-sync",
+            userId = snapshot.accounts.firstOrNull()?.id ?: "default",
+            authTokenProvider = { repository.loadCloudAuthCookie() }
+        )
+    }
+
     fun persist(next: WorkspaceSnapshot) {
         snapshot = next
         repository.saveWorkspace(next)
+        rustRuntime.syncSelectorConfigFromKotlin(next.domSelectors)
+        rustRuntime.enqueueWorkspaceMutation("workspace", repository.exportWorkspaceJson(next))
         if (repository.loadCloudAuthCookie().isNotBlank()) {
-            scope.launch(Dispatchers.IO) { repository.pushToCloudBlocking(next) }
+            scope.launch(Dispatchers.IO) {
+                repository.pushToCloudBlocking(next)
+                syncRunner.syncPendingOutbox(rustRuntime.sqliteWorker, rustRuntime.swarmEngine)
+            }
         }
     }
 
@@ -205,19 +224,31 @@ private fun MuseHubStudioRoot(
             onRequestFileChooser = { cb -> onLaunchWebFilePicker(cb) },
             onExternalIntentUrl = { extUrl -> MuseWebProfilePool.openInSystemExternalBrowser(context, extUrl) }
         ).apply {
-            updateDomSelectors(snapshot.domSelectors)
+            val rustSelectors = MuseRustRuntime.toKotlinSelectorConfig(rustRuntime.currentSelectorConfig())
+            updateDomSelectors(rustSelectors)
             updateAccountCapacity(snapshot.accounts.size)
         }
     }
 
+    val poolManager = remember {
+        WebViewPoolManager(context.applicationContext, FrameLayout(context.applicationContext)).apply {
+            loadSelectorsFromRust(rustRuntime.sqliteWorker, rustRuntime.swarmEngine)
+        }
+    }
+
     LaunchedEffect(Unit) {
-        onRegisterTrimMemory { level -> webPool.onTrimMemory(level) }
+        rustRuntime.attachDrivers(webPool, poolManager)
+        onRegisterTrimMemory { level ->
+            val isLow = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+            rustRuntime.onTrimMemory(level, isLow)
+        }
     }
 
     val projectRunner = remember {
         ProjectRunner(
             appContext = context.applicationContext,
             webPool = webPool,
+            rustRuntime = rustRuntime,
             getSnapshot = { snapshot },
             updateSnapshot = { transform ->
                 scope.launch(Dispatchers.Main) {

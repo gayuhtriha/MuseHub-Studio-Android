@@ -5,9 +5,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import id.gayuh.musehub.studio.core.MuseRustRuntime
 
 class MuseHubForegroundService : Service() {
 
@@ -15,6 +18,26 @@ class MuseHubForegroundService : Service() {
         const val CHANNEL_ID = "musehub_swarm_channel"
         const val NOTIF_ID = 14501
         const val ACTION_EMERGENCY_STOP = "id.gayuh.musehub.studio.ACTION_EMERGENCY_STOP"
+        private const val EXTRA_STATUS = "extra_status"
+
+        fun startOrUpdate(context: Context, statusText: String) {
+            runCatching {
+                val intent = Intent(context, MuseHubForegroundService::class.java).apply {
+                    putExtra(EXTRA_STATUS, statusText)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }
+        }
+
+        fun stop(context: Context) {
+            runCatching {
+                context.stopService(Intent(context, MuseHubForegroundService::class.java))
+            }
+        }
     }
 
     override fun onCreate() {
@@ -24,13 +47,29 @@ class MuseHubForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_EMERGENCY_STOP) {
-            // TODO: Panggil SwarmEngine.emergencyStop() lalu teruskan PressStopButton ke WebViewPoolManager
+            MuseRustRuntime.activeInstance()?.emergencyStopAll()
             stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
-        startForeground(NOTIF_ID, buildNotification("MuseHub Swarm aktif"))
+        val statusText = intent?.getStringExtra(EXTRA_STATUS)?.takeIf { it.isNotBlank() }
+            ?: "MuseHub Swarm aktif"
+        val notification = buildNotification(statusText)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIF_ID, notification)
+        }
         return START_STICKY
+    }
+
+    /**
+     * Kepatuhan Android 15+ (API 35): hentikan layanan rapi bila batas durasi dataSync tercapai.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        MuseRustRuntime.activeInstance()?.emergencyStopAll()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

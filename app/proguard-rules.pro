@@ -2,5 +2,15 @@
 -keepattributes *Annotation*
 -keep class id.gayuh.musehub.studio.core.** { *; }
 -keepclassmembers class id.gayuh.musehub.studio.core.** { *; }
+-keep class com.sun.jna.** { *; }
+-keep class * implements com.sun.jna.** { *; }
+-keep class * extends com.sun.jna.Structure { *; }
+-keepclassmembers class * extends com.sun.jna.Structure { *; }
+-keep class uniffi.musehub_core.** { *; }
+-keepclassmembers class uniffi.musehub_core.** { *; }
+-keep class uniffi.musehub_shared.** { *; }
+-keepclassmembers class uniffi.musehub_shared.** { *; }
+-dontwarn com.sun.jna.**
+-dontwarn java.awt.**
 -dontwarn okhttp3.**
 -dontwarn okio.**

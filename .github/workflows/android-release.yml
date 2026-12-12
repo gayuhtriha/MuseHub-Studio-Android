@@ -74,5 +74,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: musehub-android-v1.4.5-release-apk
+          name: musehub-android-v1.4.6-release-apk
           path: app/build/outputs/apk/release/*.apk
