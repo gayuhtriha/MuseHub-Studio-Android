@@ -1,0 +1,6 @@
+-keepattributes Signature,InnerClasses,EnclosingMethod
+-keepattributes *Annotation*
+-keep class id.gayuh.musehub.studio.core.** { *; }
+-keepclassmembers class id.gayuh.musehub.studio.core.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

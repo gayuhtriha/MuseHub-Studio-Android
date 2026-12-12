@@ -1,0 +1,15 @@
+.gradle/
+build/
+app/build/
+local.properties
+keystore/
+*.p12
+*.jks
+*.keystore
+*.properties
+!gradle.properties
+!gradle/wrapper/gradle-wrapper.properties
+.idea/
+*.iml
+.DS_Store
+target/
